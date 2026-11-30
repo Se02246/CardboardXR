@@ -33,6 +33,7 @@ namespace CardboardXR.Stereo
         static readonly int k_HasAmbientId = Shader.PropertyToID("_HasAmbient");
         static readonly int k_BlurStepId = Shader.PropertyToID("_BlurStep");
         static readonly int k_VignetteStrengthId = Shader.PropertyToID("_VignetteStrength");
+        static readonly int k_FocusDimAmountId = Shader.PropertyToID("_FocusDimAmount");
         const string k_UltrawidePrefKey = "CardboardXR.UltrawideV2";
         const string k_MovingCameraPrefKey = "CardboardXR.MovingCamera";
         // Wait briefly after leaving 6DoF so ARCore releases camera 0 before Camera2 opens it.
@@ -80,6 +81,7 @@ namespace CardboardXR.Stereo
         RenderTexture m_BlurTemp;
         RenderTexture m_AmbientTexture;
         float m_NextAmbientBlurAt;
+        bool m_FocusBlurFrozen;
         long m_LastCameraTimestampNs;
         float m_LastCameraArrivalTime;
         bool m_ArFrameSubscribed;
@@ -102,8 +104,11 @@ namespace CardboardXR.Stereo
         bool m_UseUltrawide;
         bool m_MovingCamera = true;
         bool m_BackgroundUltrawide;
+        bool m_CoolingCameraDisabled;
+        bool m_VideoCallCameraDisabled;
         bool m_UltrawideRunning;
         bool m_UltrawidePending;
+        bool m_ResumeUltrawideAfterPause;
         float m_UltrawideStartAt;
         Texture2D m_UltrawideTexture;
         static PassthroughController s_Instance;
@@ -122,6 +127,12 @@ namespace CardboardXR.Stereo
         public bool IsOn => m_On;
         public bool UseUltrawide => m_UseUltrawide;
         public bool MovingCamera => m_MovingCamera;
+        public bool IsCoolingCameraDisabled => m_CoolingCameraDisabled;
+        public bool IsVideoCallCameraDisabled => m_VideoCallCameraDisabled;
+        bool IsCameraExternallyDisabled => m_CoolingCameraDisabled || m_VideoCallCameraDisabled;
+        public static bool ShouldUseCamera2Passthrough(bool useUltrawide, bool travelMode) =>
+            useUltrawide || travelMode;
+        bool UseCamera2Feed => ShouldUseCamera2Passthrough(m_UseUltrawide, SettingsPanelHub.TravelMode);
         // True while Camera2 holds the rear camera for ultrawide passthrough; PinchSensor shares its live Texture2D.
         public static bool IsUltrawideActive { get; private set; }
         public static Texture2D UltrawideTexture { get; private set; }
@@ -145,8 +156,11 @@ namespace CardboardXR.Stereo
         void Awake()
         {
             s_Instance = this;
-            m_CameraManager = m_ArCamera.GetComponent<ARCameraManager>();
-            m_PoseDriver = m_ArCamera.GetComponent<TrackedPoseDriver>();
+            if (m_ArCamera != null)
+            {
+                m_CameraManager = m_ArCamera.GetComponent<ARCameraManager>();
+                m_PoseDriver = m_ArCamera.GetComponent<TrackedPoseDriver>();
+            }
             m_ShownDistance = m_Distance;
             m_UseUltrawide = PlayerPrefs.GetInt(k_UltrawidePrefKey, 1) != 0;
             m_MovingCamera = PlayerPrefs.GetInt(k_MovingCameraPrefKey, 1) != 0;
@@ -155,11 +169,40 @@ namespace CardboardXR.Stereo
         void OnEnable()
         {
             Application.onBeforeRender += SyncPassthroughPoseBeforeRender;
+            SettingsPanelHub.TravelModeChanged += OnTravelModeChanged;
+            if (m_Fusion != null)
+                m_Fusion.ModeChanging += OnFusionModeChanging;
         }
 
         void OnDisable()
         {
             Application.onBeforeRender -= SyncPassthroughPoseBeforeRender;
+            SettingsPanelHub.TravelModeChanged -= OnTravelModeChanged;
+            if (m_Fusion != null)
+                m_Fusion.ModeChanging -= OnFusionModeChanging;
+        }
+
+        void OnApplicationPause(bool paused)
+        {
+            if (paused)
+            {
+                m_ResumeUltrawideAfterPause = m_UltrawideRunning || m_UltrawidePending;
+                if (m_UltrawideRunning || m_UltrawidePending)
+                    StopUltrawide();
+                m_LastCameraTimestampNs = 0;
+                m_LastCameraArrivalTime = 0f;
+            }
+            else
+            {
+                var sixDof = m_Fusion != null && m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof;
+                if (!IsCameraExternallyDisabled && !sixDof && (m_ResumeUltrawideAfterPause || (m_On && UseCamera2Feed) || m_BackgroundUltrawide))
+                {
+                    m_UltrawidePending = true;
+                    m_UltrawideStartAt = Time.unscaledTime + 0.35f;
+                    IsUltrawideActive = true;
+                }
+                m_ResumeUltrawideAfterPause = false;
+            }
         }
 
         // Rotationally reprojects the passthrough quad to match where the head pointed when the
@@ -260,7 +303,99 @@ namespace CardboardXR.Stereo
         public static void SetBackgroundUltrawide(bool wanted)
         {
             if (s_Instance != null)
-                s_Instance.m_BackgroundUltrawide = wanted;
+                s_Instance.m_BackgroundUltrawide = !s_Instance.IsCameraExternallyDisabled && wanted;
+        }
+
+        public static void SetCoolingCameraDisabledGlobal(bool disabled) =>
+            s_Instance?.SetCoolingCameraDisabled(disabled);
+
+        public static void SetVideoCallCameraDisabledGlobal(bool disabled) =>
+            s_Instance?.SetVideoCallCameraDisabled(disabled);
+
+        public void SetCoolingCameraDisabled(bool disabled)
+        {
+            if (m_CoolingCameraDisabled == disabled)
+                return;
+            m_CoolingCameraDisabled = disabled;
+            ApplyExternalCameraLockout("Thermal Cooling Mode");
+        }
+
+        public void SetVideoCallCameraDisabled(bool disabled)
+        {
+            if (m_VideoCallCameraDisabled == disabled)
+                return;
+            m_VideoCallCameraDisabled = disabled;
+            ApplyExternalCameraLockout("Video Call Handoff");
+        }
+
+        void ApplyExternalCameraLockout(string reason)
+        {
+            if (IsCameraExternallyDisabled)
+            {
+                m_ResumeWithSixDof = false;
+                m_BackgroundUltrawide = false;
+                if (m_On)
+                    SetPassthrough(false);
+                SetArFrameSubscribed(false);
+                StopUltrawide();
+                Debug.Log($"[Passthrough] Camera released ({reason})");
+            }
+            else
+            {
+                Debug.Log($"[Passthrough] {reason} ended: camera unlocked");
+            }
+        }
+
+        void OnFusionModeChanging(HeadPoseFusion.Mode next)
+        {
+            if (next != HeadPoseFusion.Mode.SixDof)
+                return;
+            if (m_UltrawideRunning || m_UltrawidePending || IsUltrawideActive)
+                StopUltrawide();
+            if (m_On && m_Texture == null)
+            {
+                m_HasImage = false;
+                if (m_Screen != null)
+                    m_Screen.enabled = false;
+            }
+        }
+
+        void OnTravelModeChanged(bool enabled)
+        {
+            if (IsCameraExternallyDisabled)
+                return;
+            if (enabled)
+            {
+                if (!m_On && m_ResumeWithSixDof)
+                {
+                    m_ResumeWithSixDof = false;
+                    SetPassthrough(true);
+                    return;
+                }
+                if (m_On)
+                {
+                    SetArFrameSubscribed(false);
+                    if (m_Fusion != null)
+                        m_Fusion.EyesAtCamera = false;
+                    if (m_Rig != null)
+                        m_Rig.MonoEyes = !m_Isolated;
+                    if (!m_UltrawideRunning && !m_UltrawidePending)
+                    {
+                        m_UltrawidePending = true;
+                        m_UltrawideStartAt = Time.unscaledTime + k_UltrawideHandoffSeconds;
+                        IsUltrawideActive = true;
+                    }
+                    VirtualEnvironment.SetAllHidden(m_On || m_Isolated);
+                }
+                return;
+            }
+
+            if (m_On && !m_UseUltrawide && m_Fusion != null &&
+                !m_Fusion.IsThreeDofLocked && m_Fusion.CurrentMode != HeadPoseFusion.Mode.SixDof)
+            {
+                StopUltrawide();
+                m_Fusion.SetMode(HeadPoseFusion.Mode.SixDof);
+            }
         }
 
         // After the other components' OnEnable, so the mode set here sticks.
@@ -387,7 +522,7 @@ namespace CardboardXR.Stereo
                 m_Rig.MonoEyes = m_On && !m_Isolated;
             if (m_Fusion != null)
                 m_Fusion.EyesAtCamera = m_On && m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof && !m_Isolated;
-            VirtualEnvironment.SetAllHidden(m_On || m_Isolated);
+            VirtualEnvironment.SetAllHidden(m_On || m_Isolated || m_CoolingCameraDisabled);
         }
 
         // Turns it on or off as the user's own choice, so 3DoF turning it off doesn't bring it back
@@ -400,19 +535,21 @@ namespace CardboardXR.Stereo
 
         public void SetPassthrough(bool on)
         {
-            if (m_ArViewActive || on == m_On)
+            if (m_ArViewActive || on == m_On || (on && IsCameraExternallyDisabled))
                 return;
 
             m_On = on;
             if (m_PoseDriver != null)
                 m_PoseDriver.enabled = false;
+            var useCam2 = UseCamera2Feed;
             if (on)
             {
-                if (m_UseUltrawide)
+                if (useCam2)
                 {
                     SetArFrameSubscribed(false);
                     m_HasImage = false;
-                    m_Fusion.SetMode(HeadPoseFusion.Mode.ThreeDof);
+                    if (m_Fusion != null && m_Fusion.CurrentMode != HeadPoseFusion.Mode.ThreeDof)
+                        m_Fusion.SetMode(HeadPoseFusion.Mode.ThreeDof);
                     m_UltrawidePending = true;
                     m_UltrawideStartAt = Time.unscaledTime + k_UltrawideHandoffSeconds;
                     IsUltrawideActive = true;
@@ -420,28 +557,32 @@ namespace CardboardXR.Stereo
                 else
                 {
                     StopUltrawide();
-                    m_Fusion.SetMode(HeadPoseFusion.Mode.SixDof);
+                    m_Fusion?.SetMode(HeadPoseFusion.Mode.SixDof);
                     SetArFrameSubscribed(true);
                 }
             }
             else
             {
                 SetArFrameSubscribed(false);
-                if (!m_UseUltrawide || !m_BackgroundUltrawide || m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof)
+                if (!useCam2 || !m_BackgroundUltrawide || (m_Fusion != null && m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof))
                     StopUltrawide();
                 if (m_Fusion != null)
                     m_Fusion.FollowPose = null;
             }
 
-            m_Fusion.EyesAtCamera = on && m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof && !m_Isolated;
+            if (m_Fusion != null)
+                m_Fusion.EyesAtCamera = on && m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof && !m_Isolated;
             if (m_Rig != null)
                 m_Rig.MonoEyes = on && !m_Isolated;
             // Shown once the first image has arrived (unless hidden by 360 Isolation mode).
-            m_Screen.enabled = on && m_HasImage && !m_Isolated;
-            VirtualEnvironment.SetAllHidden(on || m_Isolated);
+            if (m_Screen != null)
+                m_Screen.enabled = on && m_HasImage && !m_Isolated;
+            VirtualEnvironment.SetAllHidden(on || m_Isolated || m_CoolingCameraDisabled);
             if (m_Toggle != null)
                 m_Toggle.Selected = on;
-            Debug.Log(on ? (m_UseUltrawide ? "[Passthrough] On (Ultrawide 0.5x)" : "[Passthrough] On") : "[Passthrough] Off");
+            Debug.Log(on
+                ? (useCam2 ? (m_UseUltrawide ? "[Passthrough] On (Ultrawide 0.5x)" : "[Passthrough] On (Travel 3DoF Camera2)") : "[Passthrough] On")
+                : "[Passthrough] Off");
         }
 
         void StartUltrawide()
@@ -505,6 +646,15 @@ namespace CardboardXR.Stereo
 #if UNITY_ANDROID && !UNITY_EDITOR
             if (!m_UltrawideRunning || m_Ultrawide == null)
                 return;
+            if (m_Ultrawide.Call<bool>("isDisconnected"))
+            {
+                Debug.LogWarning("[Passthrough] Ultrawide Camera2 disconnected; restarting");
+                StopUltrawide();
+                m_UltrawidePending = true;
+                m_UltrawideStartAt = Time.unscaledTime + k_UltrawideHandoffSeconds;
+                IsUltrawideActive = true;
+                return;
+            }
             if (m_CachedUwWidth <= 0 || m_CachedUwHeight <= 0)
             {
                 m_CachedUwWidth = m_Ultrawide.Call<int>("getWidth");
@@ -782,6 +932,9 @@ namespace CardboardXR.Stereo
             if (source == null || m_Screen == null || m_Screen.material == null ||
                 (m_Rig != null && m_Rig.IsFullscreenBackdropActive))
                 return;
+            // While a modal overlay is open, keep the captured one-shot bokeh texture frozen (0% GPU blur cost).
+            if (m_FocusBlurFrozen && m_MidBlurTexture != null && m_AmbientTexture != null)
+                return;
             var now = Time.unscaledTime;
             if (m_AmbientTexture != null && now < m_NextAmbientBlurAt)
                 return;
@@ -869,9 +1022,18 @@ namespace CardboardXR.Stereo
 
         void LateUpdate()
         {
-            var sixDof = m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof;
-            if (m_Fusion.FollowPose != null)
+            var sixDof = m_Fusion != null && m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof;
+            if (m_Fusion != null && m_Fusion.FollowPose != null)
                 m_Fusion.FollowPose = null;
+            if (IsCameraExternallyDisabled)
+            {
+                if (m_On)
+                    SetPassthrough(false);
+                SetArFrameSubscribed(false);
+                if (m_UltrawideRunning || m_UltrawidePending || IsUltrawideActive)
+                    StopUltrawide();
+                return;
+            }
             if (!m_On)
             {
                 if (m_BackgroundUltrawide && !sixDof)
@@ -902,7 +1064,8 @@ namespace CardboardXR.Stereo
             if (m_PoseDriver != null && m_PoseDriver.enabled)
                 m_PoseDriver.enabled = false;
 
-            if (m_UseUltrawide)
+            var useCam2 = UseCamera2Feed;
+            if (useCam2)
             {
                 if (sixDof)
                 {
@@ -912,12 +1075,14 @@ namespace CardboardXR.Stereo
                     SetArFrameSubscribed(true);
                     if (m_Texture != null && m_Screen != null && m_Screen.material.mainTexture != m_Texture)
                         m_Screen.material.mainTexture = m_Texture;
-                    m_Fusion.EyesAtCamera = !m_Isolated;
+                    if (m_Fusion != null)
+                        m_Fusion.EyesAtCamera = !m_Isolated;
                 }
                 else
                 {
                     SetArFrameSubscribed(false);
-                    m_Fusion.EyesAtCamera = false;
+                    if (m_Fusion != null)
+                        m_Fusion.EyesAtCamera = false;
                     if (!m_UltrawideRunning && !m_UltrawidePending)
                     {
                         m_UltrawidePending = true;
@@ -938,12 +1103,17 @@ namespace CardboardXR.Stereo
             }
             else
             {
+                if (m_UltrawideRunning || m_UltrawidePending || IsUltrawideActive)
+                    StopUltrawide();
                 SetArFrameSubscribed(true);
-                m_Fusion.EyesAtCamera = !m_Isolated;
+                if (m_Texture != null && m_Screen != null && m_Screen.material.mainTexture != m_Texture)
+                    m_Screen.material.mainTexture = m_Texture;
+                if (m_Fusion != null)
+                    m_Fusion.EyesAtCamera = !m_Isolated;
             }
 
             ApplyPassthroughPose();
-            if (!m_HasImage)
+            if (!m_HasImage || m_Screen == null)
                 return;
 
             // Eased in proportion, so moving from 2 m to 0.3 m takes as long as 0.3 m to 0.045 m would.
@@ -955,12 +1125,16 @@ namespace CardboardXR.Stereo
 
             // Keep the exact 1:1 camera frustum at the center, while extending the quad outward with
             // _PadScale so Passthrough.shader paints a soft blurred live Ambilight border + vignette around it.
-            var isMainCam = !m_UseUltrawide || sixDof;
+            var isMainCam = !useCam2 || sixDof;
             var padScale = isMainCam ? k_MainAmbientPadScale : k_UltrawideAmbientPadScale;
             if (m_Screen.material != null)
             {
+                var focusDim = SpatialFocusBackdrop.Amount;
+                SpatialFocusBackdrop.EvaluatePassthroughDim(focusDim, out _, out _, out var freezeBlur);
+                m_FocusBlurFrozen = freezeBlur && m_MidBlurTexture != null;
                 m_Screen.material.SetFloat(k_PadScaleId, padScale);
                 m_Screen.material.SetFloat(k_VignetteStrengthId, isMainCam ? 0.92f : 0.28f);
+                m_Screen.material.SetFloat(k_FocusDimAmountId, focusDim);
             }
 
             screen.SetLocalPositionAndRotation(new Vector3(m_FrustumCenter.x * d, m_FrustumCenter.y * d, d), Quaternion.identity);

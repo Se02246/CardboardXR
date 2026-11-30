@@ -20,6 +20,57 @@ namespace CardboardXR.Stereo
         const float k_IdlePollSeconds = 0.50f;
         const float k_FastPollSeconds = 0.25f;
 
+        public enum SystemAlertKind
+        {
+            None = 0,
+            Alarm = 1,
+            Timer = 2,
+            Call = 3,
+            SystemEvent = 4,
+        }
+
+        public struct SystemAlertInfo : IEquatable<SystemAlertInfo>
+        {
+            public bool HasAlert;
+            public string Key;
+            public string PackageName;
+            public string AppName;
+            public string Title;
+            public string Text;
+            public SystemAlertKind Kind;
+            public string PrimaryActionLabel;
+            public string SecondaryActionLabel;
+
+            public bool Equals(SystemAlertInfo other) =>
+                HasAlert == other.HasAlert &&
+                Key == other.Key &&
+                PackageName == other.PackageName &&
+                Title == other.Title &&
+                Text == other.Text &&
+                Kind == other.Kind &&
+                PrimaryActionLabel == other.PrimaryActionLabel &&
+                SecondaryActionLabel == other.SecondaryActionLabel;
+        }
+
+        public struct IncomingCallInfo : IEquatable<IncomingCallInfo>
+        {
+            public bool HasIncomingCall;
+            public string Key;
+            public string PackageName;
+            public string AppName;
+            public string CallerName;
+            public string Text;
+            public bool IsVideoCall;
+
+            public bool Equals(IncomingCallInfo other) =>
+                HasIncomingCall == other.HasIncomingCall &&
+                Key == other.Key &&
+                PackageName == other.PackageName &&
+                CallerName == other.CallerName &&
+                Text == other.Text &&
+                IsVideoCall == other.IsVideoCall;
+        }
+
         public struct NotificationItem : IEquatable<NotificationItem>
         {
             public int Id;
@@ -78,8 +129,27 @@ namespace CardboardXR.Stereo
         MediaInfo m_Media;
         int m_KnownArtVersion = -1;
         Texture2D m_MediaArtTexture;
+        float m_MediaVolume01 = 0.7f;
+        float m_CallVolume01 = 0.75f;
+        float m_AlarmVolume01 = 0.80f;
+        float m_NotificationVolume01 = 0.70f;
+        float m_RingVolume01 = 0.75f;
+        float m_ScreenBrightness01 = 0.9f;
+        bool m_WifiEnabled = true;
+        bool m_BluetoothEnabled = true;
+        bool m_DoNotDisturbEnabled;
+        bool m_BatterySaverEnabled;
+        bool m_AirplaneModeEnabled;
+        float m_OptimisticQuickUntil;
         float m_NextPollAt;
         bool m_Paused;
+        float m_DeviceTemperatureCelsius = -1f;
+        float m_NextTempPollAt;
+        int m_KnownUrgentVersion = -1;
+        SystemAlertInfo m_ActiveSystemAlert;
+        int m_KnownCallVersion = -1;
+        IncomingCallInfo m_ActiveIncomingCall;
+        bool m_IsCallOngoing;
 
         public int ShizukuStatusCode => m_ShizukuStatusCode;
         public string ShizukuStatusMessage => m_ShizukuStatusMessage;
@@ -89,11 +159,31 @@ namespace CardboardXR.Stereo
         public int UnreadCount => m_UnreadCount;
         public MediaInfo CurrentMedia => m_Media;
         public Texture2D MediaArtTexture => m_MediaArtTexture;
+        public float MediaVolume01 => m_MediaVolume01;
+        public float CallVolume01 => m_CallVolume01;
+        public float AlarmVolume01 => m_AlarmVolume01;
+        public float NotificationVolume01 => m_NotificationVolume01;
+        public float RingVolume01 => m_RingVolume01;
+        public float ScreenBrightness01 => m_ScreenBrightness01;
+        public bool WifiEnabled => m_WifiEnabled;
+        public bool BluetoothEnabled => m_BluetoothEnabled;
+        public bool DoNotDisturbEnabled => m_DoNotDisturbEnabled;
+        public bool BatterySaverEnabled => m_BatterySaverEnabled;
+        public bool AirplaneModeEnabled => m_AirplaneModeEnabled;
+        public float DeviceTemperatureCelsius => m_DeviceTemperatureCelsius;
+        public SystemAlertInfo ActiveSystemAlert => m_ActiveSystemAlert;
+        public IncomingCallInfo ActiveIncomingCall => m_ActiveIncomingCall;
+        public bool IsCallOngoing => m_IsCallOngoing;
 
         public event Action<NotificationItem> IncomingNotification;
         public event Action NotificationsChanged;
         public event Action MediaChanged;
         public event Action ShizukuStatusChanged;
+        public event Action QuickSettingsChanged;
+        public event Action<float> TemperatureUpdated;
+        public event Action<SystemAlertInfo> SystemAlertChanged;
+        public event Action<IncomingCallInfo> IncomingCallChanged;
+        public event Action<bool> CallOngoingChanged;
 
         void Awake()
         {
@@ -147,12 +237,12 @@ namespace CardboardXR.Stereo
         void OnApplicationPause(bool paused)
         {
             m_Paused = paused;
-#if UNITY_ANDROID && !UNITY_EDITOR
-            try { m_Bridge?.Call("setSuppressHeadsUp", !paused); }
-            catch (Exception) { }
-#endif
             if (!paused)
             {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                try { m_Bridge?.Call("setSuppressHeadsUp", true); }
+                catch (Exception) { }
+#endif
                 RefreshShizuku();
                 m_NextPollAt = 0f;
             }
@@ -281,6 +371,112 @@ namespace CardboardXR.Stereo
                     m_Media = nextMedia;
                     SettingsPanelHub.NotifyMediaPlaying(m_Media.HasSession && m_Media.IsPlaying);
                     MediaChanged?.Invoke();
+                }
+
+                if (Time.unscaledTime >= m_OptimisticQuickUntil)
+                {
+                    var vol = Mathf.Clamp01(m_Bridge.Call<float>("getMediaVolume01"));
+                    var callVol = Mathf.Clamp01(m_Bridge.Call<float>("getCallVolume01"));
+                    var alarmVol = Mathf.Clamp01(m_Bridge.Call<float>("getAlarmVolume01"));
+                    var notifVol = Mathf.Clamp01(m_Bridge.Call<float>("getNotificationVolume01"));
+                    var ringVol = Mathf.Clamp01(m_Bridge.Call<float>("getRingVolume01"));
+                    var bri = Mathf.Clamp(m_Bridge.Call<float>("getBrightness01"), 0.02f, 1f);
+                    var wifi = m_Bridge.Call<bool>("isWifiEnabled");
+                    var bt = m_Bridge.Call<bool>("isBluetoothEnabled");
+                    var dnd = m_Bridge.Call<bool>("isDndEnabled");
+                    var saver = m_Bridge.Call<bool>("isBatterySaverEnabled");
+                    var airplane = m_Bridge.Call<bool>("isAirplaneModeEnabled");
+                    if (Mathf.Abs(vol - m_MediaVolume01) > 0.01f ||
+                        Mathf.Abs(callVol - m_CallVolume01) > 0.01f ||
+                        Mathf.Abs(alarmVol - m_AlarmVolume01) > 0.01f ||
+                        Mathf.Abs(notifVol - m_NotificationVolume01) > 0.01f ||
+                        Mathf.Abs(ringVol - m_RingVolume01) > 0.01f ||
+                        Mathf.Abs(bri - m_ScreenBrightness01) > 0.01f ||
+                        wifi != m_WifiEnabled || bt != m_BluetoothEnabled ||
+                        dnd != m_DoNotDisturbEnabled || saver != m_BatterySaverEnabled ||
+                        airplane != m_AirplaneModeEnabled)
+                    {
+                        m_MediaVolume01 = vol;
+                        m_CallVolume01 = callVol;
+                        m_AlarmVolume01 = alarmVol;
+                        m_NotificationVolume01 = notifVol;
+                        m_RingVolume01 = ringVol;
+                        m_ScreenBrightness01 = bri;
+                        m_WifiEnabled = wifi;
+                        m_BluetoothEnabled = bt;
+                        m_DoNotDisturbEnabled = dnd;
+                        m_BatterySaverEnabled = saver;
+                        m_AirplaneModeEnabled = airplane;
+                        QuickSettingsChanged?.Invoke();
+                    }
+                }
+
+                var urgentVer = m_Bridge.Call<int>("getUrgentEventVersion");
+                if (urgentVer != m_KnownUrgentVersion)
+                {
+                    m_KnownUrgentVersion = urgentVer;
+                    var hasUrgent = m_Bridge.Call<bool>("syncUrgentEvent");
+                    var nextAlert = hasUrgent
+                        ? new SystemAlertInfo
+                        {
+                            HasAlert = true,
+                            Key = m_Bridge.Call<string>("getUrgentEventKey") ?? "",
+                            PackageName = m_Bridge.Call<string>("getUrgentEventPackage") ?? "",
+                            AppName = m_Bridge.Call<string>("getUrgentEventAppName") ?? "",
+                            Title = m_Bridge.Call<string>("getUrgentEventTitle") ?? "",
+                            Text = m_Bridge.Call<string>("getUrgentEventText") ?? "",
+                            Kind = (SystemAlertKind)Mathf.Clamp(m_Bridge.Call<int>("getUrgentEventType"), 1, 4),
+                            PrimaryActionLabel = m_Bridge.Call<string>("getUrgentEventAction0Label") ?? "Disattiva",
+                            SecondaryActionLabel = m_Bridge.Call<string>("getUrgentEventAction1Label") ?? "",
+                        }
+                        : default;
+                    if (!nextAlert.Equals(m_ActiveSystemAlert))
+                    {
+                        m_ActiveSystemAlert = nextAlert;
+                        SystemAlertChanged?.Invoke(m_ActiveSystemAlert);
+                    }
+                }
+
+                var callVer = m_Bridge.Call<int>("getIncomingCallVersion");
+                if (callVer != m_KnownCallVersion)
+                {
+                    m_KnownCallVersion = callVer;
+                    var hasCall = m_Bridge.Call<bool>("syncIncomingCall");
+                    var nextCall = hasCall
+                        ? new IncomingCallInfo
+                        {
+                            HasIncomingCall = true,
+                            Key = m_Bridge.Call<string>("getIncomingCallKey") ?? "",
+                            PackageName = m_Bridge.Call<string>("getIncomingCallPackage") ?? "",
+                            AppName = m_Bridge.Call<string>("getIncomingCallAppName") ?? "",
+                            CallerName = m_Bridge.Call<string>("getIncomingCallCaller") ?? "",
+                            Text = m_Bridge.Call<string>("getIncomingCallText") ?? "",
+                            IsVideoCall = m_Bridge.Call<bool>("isIncomingCallVideo"),
+                        }
+                        : default;
+                    if (!nextCall.Equals(m_ActiveIncomingCall))
+                    {
+                        m_ActiveIncomingCall = nextCall;
+                        IncomingCallChanged?.Invoke(m_ActiveIncomingCall);
+                    }
+                }
+
+                var ongoing = m_Bridge.Call<bool>("isCallOngoing");
+                if (ongoing != m_IsCallOngoing)
+                {
+                    m_IsCallOngoing = ongoing;
+                    CallOngoingChanged?.Invoke(ongoing);
+                }
+
+                if (Time.unscaledTime >= m_NextTempPollAt)
+                {
+                    m_NextTempPollAt = Time.unscaledTime + 2.0f;
+                    var tempC = m_Bridge.Call<float>("getBatteryTemperatureCelsius");
+                    if (tempC > 0f)
+                    {
+                        m_DeviceTemperatureCelsius = tempC;
+                        TemperatureUpdated?.Invoke(tempC);
+                    }
                 }
             }
             catch (Exception e)
@@ -470,6 +666,228 @@ namespace CardboardXR.Stereo
 #endif
         }
 
+        public void SetMediaVolume(float level01)
+        {
+            var clamped = Mathf.Clamp01(level01);
+            m_MediaVolume01 = clamped;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setMediaVolume01", clamped);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void SetCallVolume(float level01)
+        {
+            var clamped = Mathf.Clamp01(level01);
+            m_CallVolume01 = clamped;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setCallVolume01", clamped);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void SetAlarmVolume(float level01)
+        {
+            var clamped = Mathf.Clamp01(level01);
+            m_AlarmVolume01 = clamped;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setAlarmVolume01", clamped);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void SetNotificationVolume(float level01)
+        {
+            var clamped = Mathf.Clamp01(level01);
+            m_NotificationVolume01 = clamped;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setNotificationVolume01", clamped);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void SetRingVolume(float level01)
+        {
+            var clamped = Mathf.Clamp01(level01);
+            m_RingVolume01 = clamped;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setRingVolume01", clamped);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void SetScreenBrightness(float level01)
+        {
+            var clamped = Mathf.Clamp(level01, 0.02f, 1f);
+            m_ScreenBrightness01 = clamped;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+            ScreenBrightness.SetUserOverride(clamped);
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setBrightness01", clamped);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void SetWifiEnabled(bool enabled)
+        {
+            if (m_WifiEnabled == enabled)
+                return;
+            m_WifiEnabled = enabled;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setWifiEnabled", enabled);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void ToggleWifi() => SetWifiEnabled(!m_WifiEnabled);
+
+        public void SetBluetoothEnabled(bool enabled)
+        {
+            if (m_BluetoothEnabled == enabled)
+                return;
+            m_BluetoothEnabled = enabled;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setBluetoothEnabled", enabled);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void ToggleBluetooth() => SetBluetoothEnabled(!m_BluetoothEnabled);
+
+        public void SetDoNotDisturbEnabled(bool enabled)
+        {
+            if (m_DoNotDisturbEnabled == enabled)
+                return;
+            m_DoNotDisturbEnabled = enabled;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setDndEnabled", enabled);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void ToggleDoNotDisturb() => SetDoNotDisturbEnabled(!m_DoNotDisturbEnabled);
+
+        public void SetBatterySaverEnabled(bool enabled)
+        {
+            if (m_BatterySaverEnabled == enabled)
+                return;
+            m_BatterySaverEnabled = enabled;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setBatterySaverEnabled", enabled);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void ToggleBatterySaver() => SetBatterySaverEnabled(!m_BatterySaverEnabled);
+
+        public void SetAirplaneModeEnabled(bool enabled)
+        {
+            if (m_AirplaneModeEnabled == enabled)
+                return;
+            m_AirplaneModeEnabled = enabled;
+            m_OptimisticQuickUntil = Time.unscaledTime + 1.5f;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("setAirplaneModeEnabled", enabled);
+#endif
+            QuickSettingsChanged?.Invoke();
+        }
+
+        public void ToggleAirplaneMode() => SetAirplaneModeEnabled(!m_AirplaneModeEnabled);
+
+        public void TriggerSystemAlertAction(string key, int actionIndex)
+        {
+            if (string.IsNullOrEmpty(key))
+                return;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("triggerUrgentEventAction", key, actionIndex);
+            m_KnownUrgentVersion = -1;
+#endif
+            if (m_ActiveSystemAlert.HasAlert && m_ActiveSystemAlert.Key == key)
+            {
+                m_ActiveSystemAlert = default;
+                SystemAlertChanged?.Invoke(m_ActiveSystemAlert);
+            }
+        }
+
+        public void DismissSystemAlert(string key)
+        {
+            if (string.IsNullOrEmpty(key))
+                return;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("dismissUrgentEvent", key);
+            m_KnownUrgentVersion = -1;
+#endif
+            if (m_ActiveSystemAlert.HasAlert && m_ActiveSystemAlert.Key == key)
+            {
+                m_ActiveSystemAlert = default;
+                SystemAlertChanged?.Invoke(m_ActiveSystemAlert);
+            }
+        }
+
+        public void SetTestSystemAlert(SystemAlertInfo alert)
+        {
+            m_ActiveSystemAlert = alert;
+            SystemAlertChanged?.Invoke(m_ActiveSystemAlert);
+        }
+
+        public void AnswerIncomingCall(string key, bool isVideoCall)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("answerIncomingCall", key ?? "", isVideoCall);
+            m_KnownCallVersion = -1;
+#endif
+            m_IsCallOngoing = true;
+            CallOngoingChanged?.Invoke(true);
+            if (m_ActiveIncomingCall.HasIncomingCall && (string.IsNullOrEmpty(key) || m_ActiveIncomingCall.Key == key))
+            {
+                m_ActiveIncomingCall = default;
+                IncomingCallChanged?.Invoke(m_ActiveIncomingCall);
+            }
+        }
+
+        public void SilenceIncomingCall(string key)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("silenceIncomingCall", key ?? "");
+#endif
+        }
+
+        public void DeclineIncomingCall(string key)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Bridge?.Call("declineIncomingCall", key ?? "");
+            m_KnownCallVersion = -1;
+#endif
+            if (m_ActiveIncomingCall.HasIncomingCall && (string.IsNullOrEmpty(key) || m_ActiveIncomingCall.Key == key))
+            {
+                m_ActiveIncomingCall = default;
+                IncomingCallChanged?.Invoke(m_ActiveIncomingCall);
+            }
+        }
+
+        public void SetTestIncomingCall(IncomingCallInfo call)
+        {
+            m_ActiveIncomingCall = call;
+            IncomingCallChanged?.Invoke(m_ActiveIncomingCall);
+        }
+
+        public void SetTestCallOngoing(bool ongoing)
+        {
+            if (m_IsCallOngoing == ongoing)
+                return;
+            m_IsCallOngoing = ongoing;
+            CallOngoingChanged?.Invoke(ongoing);
+        }
+
         public void PushTestNotification(NotificationItem item, bool isIncoming = true)
         {
             m_Notifications.RemoveAll(n => n.Key == item.Key);
@@ -488,6 +906,12 @@ namespace CardboardXR.Stereo
             m_Media = info;
             SettingsPanelHub.NotifyMediaPlaying(info.HasSession && info.IsPlaying);
             MediaChanged?.Invoke();
+        }
+
+        public void SetSimulatedTemperatureForTesting(float celsius)
+        {
+            m_DeviceTemperatureCelsius = celsius;
+            TemperatureUpdated?.Invoke(celsius);
         }
 
         public static string FormatDuration(long ms)

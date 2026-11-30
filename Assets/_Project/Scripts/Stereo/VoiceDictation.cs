@@ -95,18 +95,19 @@ namespace CardboardXR.Stereo
             {
                 var listening = s_Bridge.Call<bool>("isListening");
                 VoiceLevel01 = listening ? s_Bridge.Call<float>("getVoiceLevel") : 0f;
-                var partial = s_Bridge.Call<string>("pollPartialText");
-                if (partial != null)
-                {
-                    PartialText = partial;
-                    s_OnPartialText?.Invoke(partial);
-                }
 
                 var final = s_Bridge.Call<string>("pollFinalText");
                 if (!string.IsNullOrEmpty(final))
                 {
                     PartialText = "";
                     s_OnFinalText?.Invoke(final);
+                }
+
+                var partial = s_Bridge.Call<string>("pollPartialText");
+                if (!string.IsNullOrEmpty(partial))
+                {
+                    PartialText = partial;
+                    s_OnPartialText?.Invoke(partial);
                 }
 
                 var status = s_Bridge.Call<string>("pollStatus");
@@ -126,6 +127,47 @@ namespace CardboardXR.Stereo
                 VoiceLevel01 = 0f;
             }
 #endif
+        }
+
+        // Computes minimal backspace + append operations to update previously streamed partial text
+        // in real time without duplicating words or retyping unchanged prefixes.
+        public static void ComputeIncrementalDiff(string previousSent, string nextTarget, out int backspaces, out string append)
+        {
+            var prev = previousSent ?? "";
+            var next = nextTarget ?? "";
+            var maxCommon = Mathf.Min(prev.Length, next.Length);
+            var common = 0;
+            while (common < maxCommon && prev[common] == next[common])
+                common++;
+            backspaces = prev.Length - common;
+            append = common < next.Length ? next.Substring(common) : "";
+        }
+
+        public static void SimulateStartForTests(object owner, Action<string> onFinalText, Action<string> onPartialText = null)
+        {
+            s_Owner = owner;
+            s_OnFinalText = onFinalText;
+            s_OnPartialText = onPartialText;
+            PartialText = "";
+            LastStatus = "In ascolto...";
+            VoiceLevel01 = 0.45f;
+            IsListening = true;
+        }
+
+        public static void SimulatePartialForTests(object owner, string partial)
+        {
+            if (!IsListening || !ReferenceEquals(s_Owner, owner))
+                return;
+            PartialText = partial ?? "";
+            s_OnPartialText?.Invoke(PartialText);
+        }
+
+        public static void SimulateFinalForTests(object owner, string spoken)
+        {
+            if (!IsListening || !ReferenceEquals(s_Owner, owner))
+                return;
+            PartialText = "";
+            s_OnFinalText?.Invoke(spoken ?? "");
         }
 
         // Inserts a single space when appending newly dictated words onto non-whitespace existing text.

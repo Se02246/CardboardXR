@@ -15,8 +15,8 @@ namespace ProjectBootstrap
         {
             Id = "phoneapps",
             Title = "App Telefono",
-            Description = "Apri fino a 3 app reali del telefono (Chrome, TikTok, WhatsApp, ecc.) in finestre verticali o orizzontali tramite Shizuku, con tocco e scorrimento pinch 1:1.",
-            Tagline = "App del telefono in VR con Shizuku, verticali e ruotabili",
+            Description = "Apri fino a 3 app reali del telefono (Chrome, TikTok, WhatsApp, ecc.) in vista tablet orizzontale o telefono verticale tramite Shizuku, con tocco e scorrimento pinch 1:1.",
+            Tagline = "App del telefono in VR con Shizuku, vista tablet e telefono",
             Icon = "smartphone",
             Tint = new Color(0.16f, 0.56f, 0.42f),
             Requirements = new DemoRequirements { SixDof = Need.On, Passthrough = Need.On, Hands = Need.On, HandPinch = false },

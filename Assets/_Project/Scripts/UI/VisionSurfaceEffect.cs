@@ -25,6 +25,7 @@ namespace CardboardXR.UI
         [SerializeField] float m_RimStrength = 0.85f;
         [SerializeField] float m_SheenStrength = 0.85f;
         [SerializeField] VisionSurfaceStyle m_Style = VisionSurfaceStyle.Frosted;
+        bool m_SuppressReflection;
 
         public float Radius
         {
@@ -64,6 +65,21 @@ namespace CardboardXR.UI
                     graphic.SetVerticesDirty();
             }
         }
+
+        public bool SuppressReflection
+        {
+            get => m_SuppressReflection;
+            set
+            {
+                if (m_SuppressReflection == value)
+                    return;
+                m_SuppressReflection = value;
+                if (graphic != null)
+                    graphic.SetVerticesDirty();
+            }
+        }
+
+        public float EffectiveSheenStrength => m_SuppressReflection ? 0f : m_SheenStrength;
 
         public VisionSurfaceStyle Style
         {
@@ -155,7 +171,7 @@ namespace CardboardXR.UI
                 return;
 
             var clampedRadius = ClampRadius(m_Radius, new Vector2(width, height));
-            var packed = PackParams(clampedRadius, m_Style, m_RimStrength, m_SheenStrength);
+            var packed = PackParams(clampedRadius, m_Style, m_RimStrength, EffectiveSheenStrength);
             var invW = 1f / width;
             var invH = 1f / height;
 

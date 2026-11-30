@@ -15,5 +15,5 @@
     <string name="meter_hint">Movimento: la soglia è a metà barra</string>
     <string name="count">Doppi pinch: %1$d</string>
     <string name="notification_channel">Sessione VR</string>
-    <string name="notification_text">Doppio pinch attivo</string>
+    <string name="notification_text">Pinch singolo attivo</string>
 </resources>

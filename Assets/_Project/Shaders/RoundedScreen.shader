@@ -9,6 +9,7 @@ Shader "CardboardXR/RoundedScreen"
         _Color ("Tint", Color) = (1, 1, 1, 1)
         _RimColor ("Specular Rim Color", Color) = (1, 1, 1, 1)
         _RimWidth ("Specular Rim Width (dp)", Float) = 1.45
+        _FocusDim ("Modal Focus Dim", Range(0, 1)) = 0.0
 
         _StencilComp ("Stencil Comparison", Float) = 8
         _Stencil ("Stencil ID", Float) = 0
@@ -43,7 +44,7 @@ Shader "CardboardXR/RoundedScreen"
         Lighting Off
         ZWrite Off
         ZTest [unity_GUIZTestMode]
-        Blend SrcAlpha OneMinusSrcAlpha
+        Blend SrcAlpha OneMinusSrcAlpha, One OneMinusSrcAlpha
         ColorMask [_ColorMask]
 
         Pass
@@ -60,12 +61,17 @@ Shader "CardboardXR/RoundedScreen"
 
             TEXTURE2D(_MainTex);
             SAMPLER(sampler_MainTex);
+            TEXTURE2D(_GlassReflectionTex);
+            SAMPLER(sampler_GlassReflectionTex);
+            float4 _GlassGyroOffset;
+            float _GlassReflectionDisabled;
             int _UIVertexColorAlwaysGammaSpace;
 
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color;
                 half4 _RimColor;
                 float _RimWidth;
+                float _FocusDim;
             CBUFFER_END
 
             struct Attributes
@@ -116,7 +122,7 @@ Shader "CardboardXR/RoundedScreen"
                 float2 rectSize = max(input.normAndSize.zw, float2(1.0, 1.0));
                 float radiusDp = input.glassParams.x;
                 float rimStrength = input.glassParams.y;
-                float sheenStrength = input.glassParams.z;
+                float sheenStrength = input.glassParams.z * saturate(1.0 - _GlassReflectionDisabled);
 
                 float2 halfSize = rectSize * 0.5;
                 float r = clamp(radiusDp, 0.0, min(halfSize.x, halfSize.y));
@@ -136,11 +142,13 @@ Shader "CardboardXR/RoundedScreen"
 
                 half3 outRgb = tex.rgb;
 
-                // Subtle upper glass reflection sheen (kept very delicate so media stays crystal clear).
+                // Subtle upper glass reflection sheen & gyro-gliding diagonal glint (kept delicate so media stays clear).
                 if (sheenStrength > 0.001)
                 {
                     float upperSheen = smoothstep(0.68, 1.0, normUV.y) * (0.45 + 0.55 * (1.0 - normUV.x));
-                    outRgb = saturate(outRgb + _RimColor.rgb * (half)(upperSheen * sheenStrength * 0.045));
+                    half glint = SAMPLE_TEXTURE2D(_GlassReflectionTex, sampler_GlassReflectionTex,
+                        normUV * 0.85 + _GlassGyroOffset.xy).r;
+                    outRgb = saturate(outRgb + _RimColor.rgb * (half)((upperSheen * 0.045 + (float)glint * 0.045 * saturate((float)tex.a * 2.0)) * sheenStrength));
                 }
 
                 // Hairline optical glass bezel rim tracing the outer rounded perimeter.
@@ -159,6 +167,13 @@ Shader "CardboardXR/RoundedScreen"
                     float rimVis = saturate((float)tex.a * 4.0);
                     half rimBlend = (half)(rimMask * rimStrength * 0.52 * max(specTL, specBR) * rimVis * saturate((float)baseA * 2.4));
                     outRgb = lerp(outRgb, _RimColor.rgb, rimBlend);
+                }
+
+                if (_FocusDim > 0.001)
+                {
+                    half luma = dot(outRgb, half3(0.299h, 0.587h, 0.114h));
+                    outRgb = lerp(outRgb, half3(luma, luma, luma), (half)(_FocusDim * 0.18));
+                    outRgb *= (half)(1.0 - _FocusDim * 0.22);
                 }
 
                 return half4(outRgb, outA);

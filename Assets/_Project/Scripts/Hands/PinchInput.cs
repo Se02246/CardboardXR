@@ -52,6 +52,9 @@ namespace CardboardXR.Hands
         // Whether pinching clicks: always, unless the "pinch 0" launch option says otherwise.
         public bool IsOn => m_On;
 
+        public static bool ShouldKeepCursorAlwaysVisible(bool alwaysShowSetting, bool watchConnected, bool joyConConnected) =>
+            alwaysShowSetting || watchConnected || joyConConnected;
+
         void Awake()
         {
             m_On = LaunchOptions.GetInt("pinch", 1) != 0;
@@ -70,6 +73,7 @@ namespace CardboardXR.Hands
             m_Fusion.ModeChanging -= OnModeChanging;
             if (GazePointer.TriggerInterceptor == WatchGrabController.TryConsumeRelease)
                 GazePointer.TriggerInterceptor = null;
+            ContinuousPinchController.Reset();
             m_Sensor.enabled = false;
         }
 
@@ -83,16 +87,32 @@ namespace CardboardXR.Hands
 
         void Update()
         {
-            // The watch: its gyro steers the VR cursor (or moves a grabbed window), its pinches click/grab,
-            // its crown scrolls/pushes, and its Settings button opens the panel.
+            // Poll Watch Data Layer + Bluetooth selfie shutter + Switch 1/2 Joy-Con controllers.
             WatchLink.Poll(PinchRouter.SceneWantsHandPinch, out var watchPinches, out var settingsRequests);
+            ExternalControllerInput.Poll();
             UpdateWatchCursor();
+
+            var dt = Time.unscaledDeltaTime;
+            var extDowns = WatchLink.VirtualHoldDowns + ExternalControllerInput.ShutterDowns + ExternalControllerInput.JoyConPinchDowns;
+            var extUps = WatchLink.VirtualHoldUps + ExternalControllerInput.ShutterUps + ExternalControllerInput.JoyConPinchUps;
+            var extHeld = WatchLink.IsVirtualHeld || ExternalControllerInput.IsShutterHeld || ExternalControllerInput.IsJoyConPinchHeld;
+            ContinuousPinchController.Process(m_Gaze, extDowns, extUps, extHeld, dt);
+
             for (var i = 0; i < watchPinches; i++)
                 PinchRouter.WatchPinch(m_Gaze);
+            if (extDowns > 0 || watchPinches > 0)
+                CinemaModeController.NotifyUserInteraction();
             WatchGrabController.Update(m_Gaze);
             FloatingWindowHandle.UpdateAll(m_Gaze);
-            if (Mathf.Abs(WatchLink.RotarySteps) > 1e-4f)
-                PinchRouter.WatchRotary(m_Gaze, WatchLink.RotarySteps);
+
+            var rotarySteps = WatchLink.RotarySteps;
+            var stickY = ExternalControllerInput.JoyConStick.y;
+            if (Mathf.Abs(stickY) > 0.15f)
+                rotarySteps += -stickY * dt * 5.0f;
+            if (Mathf.Abs(rotarySteps) > 1e-4f)
+                PinchRouter.WatchRotary(m_Gaze, rotarySteps);
+
+            ProcessExternalControllerActions();
             if (settingsRequests > 0)
             {
                 Debug.Log("[Pinch] The watch asked for the settings panel");
@@ -104,24 +124,35 @@ namespace CardboardXR.Hands
                 else
                     SettingsPanelHub.Open();
             }
-            // Keep open-palm & camera pinch detection active in ALL modes:
-            // - 6DoF (Main Camera): HandTracker runs.
-            // - 3DoF / Ultrawide 0.5x: PinchSensor runs (always sharing the 110 deg Ultrawide feed on Android).
-            var visionActive = !PinchRouter.HandPinchMuted;
+            // Keep open-palm & camera pinch detection active in ALL modes EXCEPT when external apps
+            // or Thermal Cooling Mode require exclusive ownership of the phone's cameras.
+            var cameraPaused = SettingsPanelHub.IsCameraPausedForExternalApp;
+            var visionActive = !cameraPaused && !PinchRouter.HandPinchMuted;
             var threeDof = m_Fusion.CurrentMode == HeadPoseFusion.Mode.ThreeDof;
 
-            if (!threeDof && m_Tracker != null && !m_Tracker.enabled)
-                m_Tracker.enabled = true;
+            if (cameraPaused)
+            {
+                if (m_Tracker != null && m_Tracker.enabled)
+                    m_Tracker.enabled = false;
+                if (m_Sensor.enabled)
+                    m_Sensor.enabled = false;
+                PassthroughController.SetBackgroundUltrawide(false);
+            }
+            else
+            {
+                if (!threeDof && m_Tracker != null && !m_Tracker.enabled)
+                    m_Tracker.enabled = true;
 
-            var wanted = threeDof && (PassthroughController.IsUltrawideActive || Application.platform == RuntimePlatform.Android ||
-                (m_On && Time.unscaledTime - m_ThreeDofSince >= k_HandoffSeconds));
-            if (m_Sensor.enabled != wanted)
-                m_Sensor.enabled = wanted;
+                var wanted = threeDof && (PassthroughController.IsUltrawideActive || Application.platform == RuntimePlatform.Android ||
+                    (m_On && Time.unscaledTime - m_ThreeDofSince >= k_HandoffSeconds));
+                if (m_Sensor.enabled != wanted)
+                    m_Sensor.enabled = wanted;
+            }
 
             var deltaTime = Time.unscaledDeltaTime;
-            var cameraHandSeen = threeDof
+            var cameraHandSeen = !cameraPaused && (threeDof
                 ? m_Sensor.enabled && m_Sensor.SeesHand
-                : m_Tracker.isActiveAndEnabled && m_Tracker.IsTracking;
+                : m_Tracker != null && m_Tracker.isActiveAndEnabled && m_Tracker.IsTracking);
 
             // Feed continuous pinch ray & hold state to VisualPinchScroller for bounds-restricted 1:1 touch scrolling.
             var pinchRay = default(Ray);
@@ -150,17 +181,62 @@ namespace CardboardXR.Hands
             }
             VisualPinchScroller.UpdateHand(pinchRay, hasPinchRay, visualPinchHeld, deltaTime);
 
-            var handSeen = !visionActive && WatchLink.IsConnected ? true : cameraHandSeen || WatchLink.IsConnected;
+            var handSeen = !visionActive && WatchLink.IsConnected
+                ? true
+                : cameraHandSeen || WatchLink.IsConnected || ExternalControllerInput.IsJoyConConnected;
             if (m_Gaze.Reticle != null)
             {
                 m_Gaze.Reticle.HandSeen = handSeen;
                 m_Gaze.Reticle.Grabbing = WatchGrabController.IsBusy;
+                m_Gaze.Reticle.AlwaysVisible = cameraPaused || ShouldKeepCursorAlwaysVisible(
+                    SettingsPanelHub.AlwaysShowCursor, WatchLink.IsConnected, ExternalControllerInput.IsJoyConConnected);
+                m_Gaze.Reticle.ForceHidden = CinemaModeController.ShouldSuppressCursor;
             }
 
             m_NoHandFor = handSeen ? 0f : m_NoHandFor + deltaTime;
             m_OnButtonFor = PinchRouter.IsButton(m_Gaze.Target) ? m_OnButtonFor + deltaTime : 0f;
             if (m_HandHint != null && m_HandHint.activeSelf)
                 m_HandHint.SetActive(false);
+        }
+
+        void ProcessExternalControllerActions()
+        {
+            if (ExternalControllerInput.HasActionTriggered(JoyConAction.RecenterCursor))
+            {
+                m_WatchCursorTarget = Vector2.zero;
+                if (m_Gaze != null)
+                    m_Gaze.CursorAnglesDeg = Vector2.zero;
+            }
+            if (ExternalControllerInput.HasActionTriggered(JoyConAction.AppList))
+                SettingsPanelHub.OpenApps();
+            if (ExternalControllerInput.HasActionTriggered(JoyConAction.NotificationCenter))
+                SettingsPanelHub.ToggleNotificationCenter();
+            if (ExternalControllerInput.HasActionTriggered(JoyConAction.ControlCenter))
+                SettingsPanelHub.ToggleControlCenter();
+            if (ExternalControllerInput.HasActionTriggered(JoyConAction.CloseApp))
+            {
+                if (SettingsSummoner.SuppressForFullscreen)
+                    SettingsSummoner.FullscreenExitAction?.Invoke();
+                else
+                    SettingsPanelHub.RequestCloseActiveApp();
+            }
+            if (ExternalControllerInput.HasActionTriggered(JoyConAction.AppBack))
+            {
+                if (SettingsPanelHub.IsNotificationCenterOpen)
+                    SettingsPanelHub.ToggleNotificationCenter();
+                else if (SettingsPanelHub.IsControlCenterOpen)
+                    SettingsPanelHub.ToggleControlCenter();
+                else if (SettingsPanelHub.IsEnvironmentsOpen)
+                    SettingsPanelHub.ToggleEnvironments();
+                else if (SettingsPanelHub.IsCleanConfirmOpen)
+                    SettingsPanelHub.RequestCleanSpace();
+                else if (SettingsPanelHub.IsCoolingConfirmOpen)
+                    SettingsPanelHub.RequestCoolingConfirm();
+                else if (SettingsSummoner.SuppressForFullscreen)
+                    SettingsSummoner.FullscreenExitAction?.Invoke();
+                else
+                    SettingsPanelHub.RequestAppBack();
+            }
         }
 
         void UpdateWatchCursor()
@@ -174,7 +250,11 @@ namespace CardboardXR.Hands
                 return;
             }
             var dt = Time.unscaledDeltaTime;
-            if (!WatchLink.IsConnected || !WatchLink.GyroCursorEnabled)
+            var hasWatchGyro = WatchLink.IsConnected && WatchLink.GyroCursorEnabled;
+            var hasJoyConGyro = ExternalControllerInput.IsJoyConConnected &&
+                                ExternalControllerInput.JoyConCursorEnabled &&
+                                ExternalControllerInput.HasJoyConImu;
+            if (!hasWatchGyro && !hasJoyConGyro)
             {
                 m_WasWatchConnected = false;
                 m_WatchCursorTarget = Vector2.zero;
@@ -191,15 +271,16 @@ namespace CardboardXR.Hands
                 m_WasWatchConnected = true;
                 m_WatchCursorTarget = m_Gaze.CursorAnglesDeg;
             }
+            var gyro = (hasWatchGyro ? WatchLink.GyroDeltaRad : Vector2.zero) +
+                       (hasJoyConGyro ? ExternalControllerInput.JoyConGyroDeltaRad : Vector2.zero);
             // If an external recenter reset CursorAnglesDeg to zero while target wasn't near zero, sync target.
-            if (m_Gaze.CursorAnglesDeg == Vector2.zero && m_WatchCursorTarget.sqrMagnitude > 1f && WatchLink.GyroDeltaRad.sqrMagnitude < 1e-10f)
+            if (m_Gaze.CursorAnglesDeg == Vector2.zero && m_WatchCursorTarget.sqrMagnitude > 1f && gyro.sqrMagnitude < 1e-10f)
                 m_WatchCursorTarget = Vector2.zero;
 
-            // While dragging/resizing a window/object, WatchGrabController consumes the watch gyro.
+            // While dragging/resizing a window/object, WatchGrabController consumes the controller gyro.
             if (WatchGrabController.IsBusy)
                 return;
 
-            var gyro = WatchLink.GyroDeltaRad;
             if (gyro.sqrMagnitude >= 1e-10f)
             {
                 m_WatchCursorTarget.x = Mathf.Clamp(

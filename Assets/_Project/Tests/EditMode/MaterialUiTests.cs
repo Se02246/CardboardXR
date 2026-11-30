@@ -349,5 +349,157 @@ namespace CardboardXR.Stereo.Tests
             Assert.AreEqual(1f, FloatingWindowHandle.ComputeTargetChromeAlpha(true, false, false, 2f), 1e-5f);
             Assert.AreEqual(1f, FloatingWindowHandle.ComputeTargetChromeAlpha(false, true, false, 2f), 1e-5f);
         }
+
+        [Test]
+        public void VrGogglesSpriteHasVisorBodyEyeCutoutsAndNoseNotch()
+        {
+            var sprite = M3Shapes.CreateVrGoggles();
+            try
+            {
+                var tex = sprite.texture;
+                Assert.AreEqual(M3Shapes.k_Size, tex.width);
+                Assert.AreEqual(M3Shapes.k_Size, tex.height);
+
+                // Outside visor is transparent
+                Assert.Less(tex.GetPixel(4, 4).a, 0.05f, "Corner should be transparent");
+                // Center bridge above nose cutout is solid visor body
+                Assert.Greater(tex.GetPixel(M3Shapes.k_Size / 2, M3Shapes.k_Size / 2).a, 0.9f, "Bridge body should be opaque");
+                // Left and right circular eye cutouts are transparent
+                var leftEyeX = Mathf.RoundToInt((-0.44f * 0.5f + 0.5f) * M3Shapes.k_Size);
+                var rightEyeX = Mathf.RoundToInt((0.44f * 0.5f + 0.5f) * M3Shapes.k_Size);
+                var eyeY = Mathf.RoundToInt((0.04f * 0.5f + 0.5f) * M3Shapes.k_Size);
+                Assert.Less(tex.GetPixel(leftEyeX, eyeY).a, 0.1f, "Left lens cutout should be transparent");
+                Assert.Less(tex.GetPixel(rightEyeX, eyeY).a, 0.1f, "Right lens cutout should be transparent");
+                // Bottom-center nose notch is transparent
+                var noseY = Mathf.RoundToInt((-0.48f * 0.5f + 0.5f) * M3Shapes.k_Size);
+                Assert.Less(tex.GetPixel(M3Shapes.k_Size / 2, noseY).a, 0.1f, "Nose bridge notch should be transparent");
+            }
+            finally
+            {
+                Object.DestroyImmediate(sprite.texture);
+                Object.DestroyImmediate(sprite);
+            }
+        }
+
+        [Test]
+        public void SpriteIconButtonTintsSpriteOnSelection()
+        {
+            var canvas = M3.Canvas("Test Sprite Button Canvas", null, new Vector2(400f, 200f), 1.5f);
+            try
+            {
+                var btn = M3.SpriteIconButton("VR", canvas, M3Shapes.VrGoggles, M3Button.Variant.Tonal, Vector2.zero, null, 38f);
+                Assert.IsNotNull(btn.IconImage);
+                Assert.AreSame(M3Shapes.VrGoggles, btn.IconImage.sprite);
+                Assert.AreEqual(M3Theme.OnSecondaryContainer, btn.IconImage.color);
+
+                btn.Selected = true;
+                Assert.AreEqual(M3Theme.OnPrimary, btn.IconImage.color);
+            }
+            finally
+            {
+                Object.DestroyImmediate(canvas.gameObject);
+            }
+        }
+
+        [Test]
+        public void M3ThemeSurfaceContainerUsesSmoked75AlphaGlass()
+        {
+            Assert.AreEqual(0.75f, M3Theme.SurfaceContainer.a, 0.01f);
+            Assert.Less(M3Theme.SurfaceContainer.r, 0.15f);
+            Assert.Less(M3Theme.SurfaceContainer.g, 0.15f);
+            Assert.Less(M3Theme.SurfaceContainer.b, 0.20f);
+            Assert.GreaterOrEqual(M3Theme.Contrast(M3Theme.OnSurface, M3Theme.SurfaceContainer), 4.5f);
+        }
+
+        [Test]
+        public void BlobShadowAndGlassReflectionTexturesAreValidAndSeamless()
+        {
+            var shadowTex = M3Shapes.CreateBlobShadowTexture();
+            var silkTex = M3Shapes.CreateSilkTetherTexture();
+            var anchorTex = M3Shapes.CreateTetherAnchorTexture();
+            var reflTex = M3Shapes.CreateGlassReflectionTexture();
+            try
+            {
+                Assert.AreEqual(M3Shapes.k_Size, shadowTex.width);
+                Assert.AreEqual(M3Shapes.k_Size, shadowTex.height);
+                Assert.AreEqual(TextureWrapMode.Clamp, shadowTex.wrapMode);
+
+                var center = shadowTex.GetPixel(M3Shapes.k_Size / 2, M3Shapes.k_Size / 2);
+                var edge = shadowTex.GetPixel(0, M3Shapes.k_Size / 2);
+                Assert.Less(center.r, 0.02f);
+                Assert.Greater(center.a, 0.90f, "Shadow oval center should be dark");
+                Assert.AreEqual(0f, edge.a, 0.01f, "Shadow oval edge should fade to full transparency");
+
+                // Silk tether texture: luminous vertical center core, transparent outer margins, tapered ends.
+                Assert.AreEqual(64, silkTex.width);
+                Assert.AreEqual(256, silkTex.height);
+                Assert.AreEqual(TextureWrapMode.Clamp, silkTex.wrapMode);
+                Assert.Greater(silkTex.GetPixel(32, 128).a, 0.80f);
+                Assert.Less(silkTex.GetPixel(0, 128).a, 0.02f);
+                Assert.Less(silkTex.GetPixel(32, 255).a, 0.15f);
+
+                // Floor anchor texture: crisp center bead + transparent outer perimeter.
+                Assert.AreEqual(128, anchorTex.width);
+                Assert.AreEqual(128, anchorTex.height);
+                Assert.AreEqual(TextureWrapMode.Clamp, anchorTex.wrapMode);
+                Assert.Greater(anchorTex.GetPixel(64, 64).a, 0.85f);
+                Assert.AreEqual(0f, anchorTex.GetPixel(0, 64).a, 0.01f);
+
+                Assert.AreEqual(M3Shapes.k_Size, reflTex.width);
+                Assert.AreEqual(M3Shapes.k_Size, reflTex.height);
+                Assert.AreEqual(TextureWrapMode.Repeat, reflTex.wrapMode);
+
+                // Periodic diagonal continuity between left/right borders and bottom/top borders.
+                var xDelta = Mathf.Abs(reflTex.GetPixel(0, 32).r - reflTex.GetPixel(M3Shapes.k_Size - 1, 32).r);
+                var yDelta = Mathf.Abs(reflTex.GetPixel(40, 0).r - reflTex.GetPixel(40, M3Shapes.k_Size - 1).r);
+                Assert.Less(xDelta, 0.15f);
+                Assert.Less(yDelta, 0.15f);
+
+                // Texture contains actual highlight variation (not flat black/white).
+                float minVal = 1f, maxVal = 0f;
+                for (var i = 0; i < M3Shapes.k_Size; i += 4)
+                {
+                    var v = reflTex.GetPixel(i, i).r;
+                    minVal = Mathf.Min(minVal, v);
+                    maxVal = Mathf.Max(maxVal, v);
+                }
+                Assert.Greater(maxVal - minVal, 0.4f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(shadowTex);
+                Object.DestroyImmediate(silkTex);
+                Object.DestroyImmediate(anchorTex);
+                Object.DestroyImmediate(reflTex);
+            }
+        }
+
+        [Test]
+        public void M3FadePerspectiveScaleComposesOrthogonallyWithBaseScale()
+        {
+            var panel = M3.Canvas("Perspective Scale Test", null, new Vector2(800f, 450f), 1.75f);
+            try
+            {
+                var baseScale = M3Theme.DpToMeters(1f, 1.75f);
+                Assert.AreEqual(baseScale, M3Fade.GetBaseScale(panel.gameObject).x, 1e-5f);
+                Assert.AreEqual(1f, M3Fade.GetPerspectiveScale(panel.gameObject), 1e-5f);
+
+                M3Fade.SetPerspectiveScale(panel.gameObject, 1.25f);
+                Assert.AreEqual(1.25f, M3Fade.GetPerspectiveScale(panel.gameObject), 1e-5f);
+                Assert.AreEqual(baseScale * 1.25f, panel.localScale.x, 1e-5f);
+                Assert.AreEqual(baseScale, M3Fade.GetBaseScale(panel.gameObject).x, 1e-5f);
+
+                // User resize (SetBaseScale / SyncBaseScale) retains the orthogonal perspective boost cleanly.
+                var resizedBase = Vector3.one * (baseScale * 1.4f);
+                M3Fade.SetBaseScale(panel.gameObject, resizedBase);
+                Assert.AreEqual(resizedBase.x * 1.25f, panel.localScale.x, 1e-5f);
+                M3Fade.SyncBaseScale(panel.gameObject);
+                Assert.AreEqual(resizedBase.x, M3Fade.GetBaseScale(panel.gameObject).x, 1e-5f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(panel.gameObject);
+            }
+        }
     }
 }

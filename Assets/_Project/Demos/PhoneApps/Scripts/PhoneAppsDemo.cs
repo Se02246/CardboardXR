@@ -34,6 +34,8 @@ namespace CardboardXR.Demos.PhoneApps
             public Color Accent;
             public int ColorRgb;
             public int AndroidIndex;
+            public bool SupportsLandscape;
+            public int SupportedAspectMask;
         }
 
         sealed class LauncherTile
@@ -91,6 +93,7 @@ namespace CardboardXR.Demos.PhoneApps
             public string ActivityName;
             public string Label;
             public Color Accent;
+            public string NotificationKey;
         }
 
         int m_Page;
@@ -129,6 +132,7 @@ namespace CardboardXR.Demos.PhoneApps
             BuildLauncher(startHidden: silentLaunch);
             PhoneAppShortcutStore.DirectLaunchHandler = LaunchOrFocusStarredApp;
             PhoneAppShortcutStore.IsPackageOpenHandler = pkg => FindOpenWindow(pkg) != null;
+            SpatialAudioEngine.PackageWindowPositionResolver = FindOpenWindowWorldPosition;
             if (silentLaunch)
             {
                 m_PendingLaunch = PhoneAppShortcutStore.PendingDirectLaunch.Value;
@@ -136,14 +140,17 @@ namespace CardboardXR.Demos.PhoneApps
             }
             m_Keyboard = PhoneAppKeyboard.Create(transform, () => m_Core != null ? m_Core.Head : null, GetActiveWindow);
             SettingsSummoner.SetLookDownExtra("keyboard", ToggleKeyboard);
-            SettingsSummoner.RecenterAction = RecenterAll;
+            SettingsSummoner.PhoneAppsRecenterAction = RecenterAll;
+            SettingsPanelHub.AppBackRequested += HandleAppBack;
+            SettingsPanelHub.CloseActiveAppRequested += HandleCloseActiveApp;
+            SettingsPanelHub.UnlimitedPhoneAppsChanged += OnUnlimitedPhoneAppsChanged;
 
             InitHost();
             RefreshCatalogFromHost();
             RefreshStatusUi(force: true);
             RefreshPage();
 
-            Debug.Log("[PhoneApps] Ready: Shizuku phone app launcher (portrait default, rotatable, up to 3 windows)");
+            Debug.Log("[PhoneApps] Ready: Shizuku phone app launcher (tablet landscape default with phone view toggle, up to 3 windows)");
         }
 
         public override void OnDemoRefocus(CoreServices core)
@@ -185,10 +192,14 @@ namespace CardboardXR.Demos.PhoneApps
             if (PhoneAppShortcutStore.DirectLaunchHandler != null)
                 PhoneAppShortcutStore.DirectLaunchHandler = null;
             PhoneAppShortcutStore.IsPackageOpenHandler = null;
+            SpatialAudioEngine.PackageWindowPositionResolver = null;
             m_PendingLaunch = null;
             SettingsSummoner.ClearLookDownExtra();
-            if (SettingsSummoner.RecenterAction == RecenterAll)
-                SettingsSummoner.RecenterAction = null;
+            if (SettingsSummoner.PhoneAppsRecenterAction == RecenterAll)
+                SettingsSummoner.PhoneAppsRecenterAction = null;
+            SettingsPanelHub.AppBackRequested -= HandleAppBack;
+            SettingsPanelHub.CloseActiveAppRequested -= HandleCloseActiveApp;
+            SettingsPanelHub.UnlimitedPhoneAppsChanged -= OnUnlimitedPhoneAppsChanged;
             if (ReferenceEquals(PinchRouter.RotaryHandler, this))
                 PinchRouter.RotaryHandler = null;
 
@@ -329,6 +340,8 @@ namespace CardboardXR.Demos.PhoneApps
                         var act = m_Host.Call<string>("getAppActivity", i);
                         var label = m_Host.Call<string>("getAppLabel", i);
                         var rgb = m_Host.Call<int>("getAppColorRgb", i);
+                        var supportsLand = m_Host.Call<bool>("getAppSupportsLandscape", i);
+                        var supportedMask = m_Host.Call<int>("getAppSupportedAspectMask", i);
                         m_Catalog.Add(new AppCatalogItem
                         {
                             PackageName = pkg,
@@ -337,6 +350,8 @@ namespace CardboardXR.Demos.PhoneApps
                             Accent = RgbToColor(rgb),
                             ColorRgb = rgb,
                             AndroidIndex = i,
+                            SupportsLandscape = supportsLand,
+                            SupportedAspectMask = supportedMask != 0 ? supportedMask : PhoneAppsRules.AllAspectsMask,
                         });
                     }
                     return;
@@ -373,6 +388,8 @@ namespace CardboardXR.Demos.PhoneApps
                     Accent = s_FallbackColors[i % s_FallbackColors.Length],
                     ColorRgb = ColorToRgb(s_FallbackColors[i % s_FallbackColors.Length]),
                     AndroidIndex = i,
+                    SupportsLandscape = PhoneAppsRules.DefaultSupportsLandscapeInEditor(preview[i].pkg),
+                    SupportedAspectMask = PhoneAppsRules.DefaultSupportedAspectMaskInEditor(preview[i].pkg),
                 });
             }
         }
@@ -578,27 +595,27 @@ namespace CardboardXR.Demos.PhoneApps
             switch (status)
             {
                 case k_StatusNotInstalled:
-                    m_StatusText.text = "Shizuku non trovato • Installa Shizuku sul telefono";
+                    m_StatusText.text = AppLocalization.Translate("Shizuku non trovato • Installa Shizuku sul telefono");
                     m_StatusText.color = M3Theme.Error;
                     m_StatusActionBtn.Text = "Riprova";
                     break;
                 case k_StatusNotRunning:
-                    m_StatusText.text = "Shizuku non attivo • Avvia il servizio in Shizuku";
+                    m_StatusText.text = AppLocalization.Translate("Shizuku non attivo • Avvia il servizio in Shizuku");
                     m_StatusText.color = M3Theme.Error;
                     m_StatusActionBtn.Text = "Apri Shizuku";
                     break;
                 case k_StatusPermissionRequired:
-                    m_StatusText.text = "Permesso Shizuku richiesto per aprire le app";
+                    m_StatusText.text = AppLocalization.Translate("Permesso Shizuku richiesto per aprire le app");
                     m_StatusText.color = M3Theme.Primary;
                     m_StatusActionBtn.Text = "Autorizza";
                     break;
                 case k_StatusConnecting:
-                    m_StatusText.text = "Connessione al servizio Shizuku in corso...";
+                    m_StatusText.text = AppLocalization.Translate("Connessione al servizio Shizuku in corso...");
                     m_StatusText.color = M3Theme.OnSurfaceVariant;
                     m_StatusActionBtn.Text = "Aggiorna";
                     break;
                 case k_StatusReady:
-                    m_StatusText.text = "Shizuku pronto • Scegli un'app (apre in verticale, max 3)";
+                    m_StatusText.text = AppLocalization.Translate("Shizuku pronto • Scegli un'app (vista tablet o telefono, max 3)");
                     m_StatusText.color = M3Theme.OnSurfaceVariant;
                     break;
                 default:
@@ -666,7 +683,7 @@ namespace CardboardXR.Demos.PhoneApps
             var pageCount = PhoneAppsRules.PageCount(m_Catalog.Count);
             m_Page = PhoneAppsRules.ClampPage(m_Page, m_Catalog.Count);
             if (m_PageText != null)
-                m_PageText.text = $"Pagina {m_Page + 1} / {pageCount}";
+                m_PageText.text = AppLocalization.Translate($"Pagina {m_Page + 1} / {pageCount}");
             if (m_PrevButton != null)
                 m_PrevButton.Interactable = m_Page > 0;
             if (m_NextButton != null)
@@ -719,7 +736,14 @@ namespace CardboardXR.Demos.PhoneApps
             }
 
             if (m_CountBadge != null)
-                m_CountBadge.text = $"{m_Windows.Count} / {PhoneAppsRules.MaxWindows} aperte";
+                m_CountBadge.text = PhoneAppsRules.FormatOpenCountBadge(m_Windows.Count, SettingsPanelHub.UnlimitedPhoneApps);
+        }
+
+        void OnUnlimitedPhoneAppsChanged(bool unlimited)
+        {
+            if (unlimited && m_LimitPopupShown)
+                HideLimitPopup(immediate: false);
+            RefreshPage();
         }
 
         Texture2D TryGetOrLoadAppIcon(AppCatalogItem item)
@@ -805,17 +829,17 @@ namespace CardboardXR.Demos.PhoneApps
             var existing = FindOpenWindow(pkg);
             if (existing != null)
             {
-                BringWindowToFront(existing);
+                BringWindowToFront(existing, app.NotificationKey);
                 return true;
             }
 
-            if (PhoneAppsRules.ShouldPromptReplaceWindow(m_Windows.Count, false))
+            if (PhoneAppsRules.ShouldPromptReplaceWindow(m_Windows.Count, false, SettingsPanelHub.UnlimitedPhoneApps))
             {
-                ShowLimitPopup(pkg, act, lbl, accent);
+                ShowLimitPopup(pkg, act, lbl, accent, app.NotificationKey);
                 return true;
             }
 
-            return OpenAppWindow(pkg, act, lbl, accent);
+            return OpenAppWindow(pkg, act, lbl, accent, notificationKey: app.NotificationKey);
         }
 
         void OnTileClicked(int slotOffset)
@@ -841,7 +865,7 @@ namespace CardboardXR.Demos.PhoneApps
                 return;
             }
 
-            if (PhoneAppsRules.ShouldPromptReplaceWindow(m_Windows.Count, false))
+            if (PhoneAppsRules.ShouldPromptReplaceWindow(m_Windows.Count, false, SettingsPanelHub.UnlimitedPhoneApps))
             {
                 ShowLimitPopup(item.PackageName, item.ActivityName, item.Label, item.Accent);
                 return;
@@ -851,12 +875,41 @@ namespace CardboardXR.Demos.PhoneApps
             OpenAppWindow(item.PackageName, item.ActivityName, item.Label, item.Accent);
         }
 
-        bool OpenAppWindow(string packageName, string activityName, string label, Color accent, float? yawOverride = null)
+        int ResolveSupportedAspectMask(string packageName, string activityName)
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (m_Host != null && !string.IsNullOrEmpty(packageName))
+            {
+                try
+                {
+                    return m_Host.Call<int>("getSupportedAspectMask", packageName, activityName ?? "");
+                }
+                catch (Exception) { }
+            }
+#endif
+            for (var i = 0; i < m_Catalog.Count; i++)
+            {
+                if (m_Catalog[i].PackageName == packageName && m_Catalog[i].SupportedAspectMask > 0)
+                    return m_Catalog[i].SupportedAspectMask;
+            }
+            return PhoneAppsRules.DefaultSupportedAspectMaskInEditor(packageName);
+        }
+
+        Vector3? FindOpenWindowWorldPosition(string packageName)
+        {
+            var win = FindOpenWindow(packageName);
+            return win != null && win.Panel != null ? win.Panel.position : (Vector3?)null;
+        }
+
+        bool OpenAppWindow(string packageName, string activityName, string label, Color accent,
+            float? yawOverride = null, string notificationKey = null)
         {
             object hostObj = null;
 #if UNITY_ANDROID && !UNITY_EDITOR
             hostObj = m_Host;
 #endif
+            var supportedMask = ResolveSupportedAspectMask(packageName, activityName);
+            var supportsLandscape = (supportedMask & (PhoneAppsRules.AspectBit16x9 | PhoneAppsRules.AspectBit4x3)) != 0;
             var win = PhoneAppWindow.Create(
                 transform,
                 () => m_Core != null ? m_Core.Head : null,
@@ -869,7 +922,10 @@ namespace CardboardXR.Demos.PhoneApps
                 OnWindowFocused,
                 OnWindowClosed,
                 ToggleKeyboard,
-                ToggleFullscreen);
+                ToggleFullscreen,
+                supportsLandscape,
+                notificationKey,
+                supportedMask);
 
             var slotIndex = m_Windows.Count;
             m_Windows.Add(win);
@@ -890,18 +946,21 @@ namespace CardboardXR.Demos.PhoneApps
                 M3Fade.Hide(m_Launcher.gameObject);
         }
 
-        void BringWindowToFront(PhoneAppWindow win)
+        void BringWindowToFront(PhoneAppWindow win, string notificationKey = null)
         {
             if (win == null)
                 return;
             m_Active = win;
-            win.Relaunch();
+            if (!string.IsNullOrEmpty(notificationKey))
+                win.OpenNotification(notificationKey);
+            else
+                win.Relaunch();
             HideLauncherIfShown();
             if (m_Core != null && m_Core.Head != null)
                 WorldUi.BringToFront(win.Panel, m_Core.Head, 1.65f, 0f, 0f);
         }
 
-        void ShowLimitPopup(string pkg, string activity, string label, Color accent)
+        void ShowLimitPopup(string pkg, string activity, string label, Color accent, string notificationKey = null)
         {
             EnsureLimitPopup();
             m_PendingReplace = new PendingReplace
@@ -911,9 +970,10 @@ namespace CardboardXR.Demos.PhoneApps
                 ActivityName = activity,
                 Label = string.IsNullOrEmpty(label) ? pkg : label,
                 Accent = accent,
+                NotificationKey = notificationKey ?? "",
             };
             if (m_LimitSubtitle != null)
-                m_LimitSubtitle.text = $"Per aprire {m_PendingReplace.Label}, chiudine una tra le app aperte:";
+                m_LimitSubtitle.text = AppLocalization.Translate($"Per aprire {m_PendingReplace.Label}, chiudine una tra le app aperte:");
 
             for (var i = 0; i < PhoneAppsRules.MaxWindows; i++)
             {
@@ -926,7 +986,7 @@ namespace CardboardXR.Demos.PhoneApps
                 var win = m_Windows[i];
                 var winPkg = win.PackageName;
                 if (m_LimitSlotLabels[i] != null)
-                    m_LimitSlotLabels[i].text = $"Chiudi {win.AppLabel}";
+                    m_LimitSlotLabels[i].text = AppLocalization.Translate($"Chiudi {win.AppLabel}");
 
                 Texture2D iconTex = null;
                 if (!string.IsNullOrEmpty(winPkg) && !m_IconCache.TryGetValue(winPkg, out iconTex))
@@ -1045,8 +1105,15 @@ namespace CardboardXR.Demos.PhoneApps
                 victim.DisposeSession();
                 Destroy(victim.gameObject);
             }
-            if (m_Windows.Count < PhoneAppsRules.MaxWindows)
-                OpenAppWindow(req.PackageName, req.ActivityName, req.Label, req.Accent, yawOverride: 0f);
+            if (SettingsPanelHub.UnlimitedPhoneApps || m_Windows.Count < PhoneAppsRules.MaxWindows)
+            {
+                OpenAppWindow(req.PackageName, req.ActivityName, req.Label, req.Accent, yawOverride: 0f,
+                    notificationKey: req.NotificationKey);
+            }
+            else
+            {
+                ShowLimitPopup(req.PackageName, req.ActivityName, req.Label, req.Accent, req.NotificationKey);
+            }
         }
 
         void OnLimitCancelClicked() => HideLimitPopup(immediate: false);
@@ -1139,22 +1206,125 @@ namespace CardboardXR.Demos.PhoneApps
 
         void ToggleKeyboard() => m_Keyboard?.Toggle();
 
-        void RecenterAll()
+        PhoneAppWindow ResolveFocusedWindow()
         {
-            if (m_Launcher != null && !M3Fade.IsShown(m_Launcher.gameObject))
-                M3Fade.Show(m_Launcher.gameObject);
-            if (m_Core != null && m_Core.Head != null)
+            if (m_FullscreenWindow != null)
+                return m_FullscreenWindow;
+            var gazeTarget = m_Core != null && m_Core.Gaze != null ? m_Core.Gaze.Target : null;
+            if (gazeTarget != null)
             {
-                WorldUi.PlaceInFront(m_Launcher, m_Core.Head, k_LauncherDistance, k_LauncherPitch);
-                FloatingWindowHandle.Configure(m_Launcher, OnLauncherCloseClicked, restoreOnRecenter: false);
                 for (var i = 0; i < m_Windows.Count; i++)
                 {
-                    if (m_Windows[i] != null)
-                        m_Windows[i].PlaceAtYaw(m_Core.Head, PhoneAppsRules.WindowSlotYaw(i));
+                    var win = m_Windows[i];
+                    if (win != null && win.Panel != null && gazeTarget.transform.IsChildOf(win.Panel))
+                        return win;
                 }
             }
+            if (m_Active != null)
+                return m_Active;
+            return m_Windows.Count > 0 ? m_Windows[m_Windows.Count - 1] : null;
+        }
+
+        bool HandleAppBack()
+        {
+            var win = ResolveFocusedWindow();
+            if (win == null)
+                return false;
+            win.PressBack();
+            return true;
+        }
+
+        bool HandleCloseActiveApp()
+        {
+            if (m_FullscreenWindow != null)
+            {
+                ExitFullscreen();
+                return true;
+            }
+            var win = ResolveFocusedWindow();
+            if (win != null)
+            {
+                OnWindowClosed(win);
+                return true;
+            }
+            if (m_Launcher != null && M3Fade.IsShown(m_Launcher.gameObject))
+            {
+                OnLauncherCloseClicked();
+                return true;
+            }
+            return false;
+        }
+
+        void RecenterAll()
+        {
+            if (m_Core == null || m_Core.Head == null)
+                return;
+
+            var head = m_Core.Head;
+            var items = new List<(RectTransform panel, PhoneAppWindow win, float widthMeters, float yawDeg, int order)>();
+            for (var i = 0; i < m_Windows.Count; i++)
+            {
+                var win = m_Windows[i];
+                if (win == null || win.Panel == null)
+                    continue;
+                items.Add((win.Panel, win, win.EffectiveWorldWidthMeters, SignedYawFromHead(head, win.Panel.position), i));
+            }
+
+            if (items.Count == 0 && m_Launcher != null)
+            {
+                if (!M3Fade.IsShown(m_Launcher.gameObject))
+                    M3Fade.Show(m_Launcher.gameObject);
+                WorldUi.PlaceInFront(m_Launcher, head, k_LauncherDistance, k_LauncherPitch);
+                FloatingWindowHandle.Configure(m_Launcher, OnLauncherCloseClicked, restoreOnRecenter: false);
+            }
+            else if (m_Launcher != null && M3Fade.IsShown(m_Launcher.gameObject))
+            {
+                var dpW = m_Launcher.rect.width > 0.01f ? m_Launcher.rect.width : m_Launcher.sizeDelta.x;
+                var scaleX = Mathf.Abs(M3Fade.GetBaseScale(m_Launcher.gameObject).x);
+                if (scaleX <= 1e-5f)
+                    scaleX = M3Theme.DpToMeters(1f, k_LauncherDistance) * 0.68f;
+                items.Add((m_Launcher, null, dpW * scaleX, SignedYawFromHead(head, m_Launcher.position), items.Count));
+            }
+
+            if (items.Count > 0)
+            {
+                items.Sort((a, b) =>
+                {
+                    var cmp = a.yawDeg.CompareTo(b.yawDeg);
+                    return Mathf.Abs(a.yawDeg - b.yawDeg) < 0.05f ? a.order.CompareTo(b.order) : cmp;
+                });
+
+                var dist = items.Count >= 5 ? 2.15f : (items.Count >= 3 ? 1.85f : 1.65f);
+                var widthsDeg = new float[items.Count];
+                for (var i = 0; i < items.Count; i++)
+                    widthsDeg[i] = PhoneAppsRules.ComputeAngularWidthDeg(items[i].widthMeters, dist);
+                var yaws = PhoneAppsRules.ComputeOrderedRecenterYaws(widthsDeg);
+
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (items[i].win != null)
+                    {
+                        items[i].win.PlaceAtYaw(head, yaws[i], dist);
+                    }
+                    else
+                    {
+                        WorldUi.PlaceInFront(items[i].panel, head, dist, 2f, yaws[i]);
+                        FloatingWindowHandle.Configure(items[i].panel, OnLauncherCloseClicked, restoreOnRecenter: false);
+                    }
+                }
+            }
+
             if (m_Keyboard != null && m_Keyboard.IsOpen)
                 m_Keyboard.Show();
+        }
+
+        static float SignedYawFromHead(Transform head, Vector3 worldPos)
+        {
+            var flatHead = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+            var flatTarget = Vector3.ProjectOnPlane(worldPos - head.position, Vector3.up);
+            if (flatHead.sqrMagnitude < 1e-5f || flatTarget.sqrMagnitude < 1e-5f)
+                return 0f;
+            return Vector3.SignedAngle(flatHead.normalized, flatTarget.normalized, Vector3.up);
         }
 
         public bool TryHandleRotary(GameObject gazeTarget, float rotarySteps) => false;
@@ -1182,7 +1352,7 @@ namespace CardboardXR.Demos.PhoneApps
             m_FullscreenWindow = window;
             m_FullscreenRestoresPortrait = !window.IsLandscape;
             if (!window.IsLandscape)
-                window.SetOrientation(true);
+                window.SetOrientation(true, force: true);
             window.IsFullscreenVr = true;
             window.TextureChanged += OnFullscreenTextureChanged;
 
@@ -1223,7 +1393,7 @@ namespace CardboardXR.Demos.PhoneApps
                 win.TextureChanged -= OnFullscreenTextureChanged;
                 win.IsFullscreenVr = false;
                 if (restorePortrait)
-                    win.SetOrientation(false);
+                    win.SetOrientation(false, force: true);
             }
 
             for (var i = 0; i < m_Windows.Count; i++)

@@ -99,8 +99,15 @@ namespace CardboardXR.Stereo
         float m_AlignmentErrorSum;
         float m_TiltErrorSum;
         float m_StatsStart;
+        Mode m_ModeBeforeTravel = Mode.SixDof;
+        bool m_HasModeBeforeTravel;
 
         public Mode CurrentMode => m_Mode;
+        public bool IsTravelModeActive => SettingsPanelHub.TravelMode;
+        public bool IsThreeDofLocked =>
+            SettingsPanelHub.TravelMode || SettingsPanelHub.CoolingMode || SettingsPanelHub.VideoCallCameraActive;
+        public float VirtualFloorHeight => m_VirtualFloorHeight;
+        public bool HasDetectedFloor => m_HasFloor;
 
         // Just before switching to a mode, while the old one still runs: what else uses the camera
         // (PinchSensor) must let go of it before the AR session starts.
@@ -157,35 +164,132 @@ namespace CardboardXR.Stereo
 
         void OnEnable()
         {
-            m_Tracker.LinearAccelerationSampled += OnLinearAcceleration;
+            if (m_Tracker != null)
+                m_Tracker.LinearAccelerationSampled += OnLinearAcceleration;
+            SettingsPanelHub.TravelModeChanged += OnThreeDofLockSourceChanged;
+            SettingsPanelHub.CoolingModeChanged += OnThreeDofLockSourceChanged;
+            SettingsPanelHub.VideoCallCameraActiveChanged += OnThreeDofLockSourceChanged;
             Application.onBeforeRender += UpdatePose;
             m_StatsStart = Time.unscaledTime;
             m_UseAccelerometer = LaunchOptions.GetInt("imuPosition", 1) != 0;
             var defaultDof = PlayerPrefs.GetInt("CardboardXR.UltrawideV2", 1) != 0 ? 3 : (m_Mode == Mode.SixDof ? 6 : 3);
             var sixDof = LaunchOptions.GetInt("dof", defaultDof) == 6;
-            SetMode(sixDof ? Mode.SixDof : Mode.ThreeDof, force: true);
+            if (IsThreeDofLocked)
+            {
+                m_ModeBeforeTravel = sixDof ? Mode.SixDof : Mode.ThreeDof;
+                m_HasModeBeforeTravel = true;
+                SetMode(Mode.ThreeDof, force: true);
+            }
+            else
+            {
+                SetMode(sixDof ? Mode.SixDof : Mode.ThreeDof, force: true);
+            }
         }
 
         void OnDisable()
         {
-            m_Tracker.LinearAccelerationSampled -= OnLinearAcceleration;
+            if (m_Tracker != null)
+                m_Tracker.LinearAccelerationSampled -= OnLinearAcceleration;
+            SettingsPanelHub.TravelModeChanged -= OnThreeDofLockSourceChanged;
+            SettingsPanelHub.CoolingModeChanged -= OnThreeDofLockSourceChanged;
+            SettingsPanelHub.VideoCallCameraActiveChanged -= OnThreeDofLockSourceChanged;
             Application.onBeforeRender -= UpdatePose;
+        }
+
+        void OnApplicationPause(bool paused)
+        {
+            if (m_Mode != Mode.SixDof)
+                return;
+            // Native IMU resets across suspend and Android monotonic/boottime clocks diverge during standby,
+            // so restart AR-to-tracker alignment, innovation filter, and clock matching cleanly.
+            LoseTracking();
+            m_Filter.Reset();
+            m_CameraClock.Reset();
+            m_LastArTimestampNs = 0;
+            m_LastArArrivalNs = 0;
+            m_ConsecutiveMismatches = 0;
         }
 
         public void ToggleMode() => SetMode(m_Mode == Mode.SixDof ? Mode.ThreeDof : Mode.SixDof);
 
         public void SetMode(Mode mode) => SetMode(mode, force: false);
 
+        void OnThreeDofLockSourceChanged(bool _) => ApplyThreeDofLock(IsThreeDofLocked);
+
+        public void ApplyTravelMode(bool enabled) => ApplyThreeDofLock(enabled || IsThreeDofLocked);
+
+        public void ApplyThreeDofLock(bool enabled)
+        {
+            if (enabled)
+            {
+                var frozenPos = transform.localPosition;
+                var currentYaw = transform.localRotation.eulerAngles.y;
+                if (!m_HasModeBeforeTravel)
+                {
+                    m_ModeBeforeTravel = m_Mode;
+                    m_HasModeBeforeTravel = true;
+                }
+                if (m_Mode != Mode.ThreeDof)
+                    ModeChanging?.Invoke(Mode.ThreeDof);
+                m_Mode = Mode.ThreeDof;
+                if (m_ArPose != null)
+                    m_ArPose.enabled = false;
+                if (m_Tracker != null)
+                {
+                    m_Tracker.DrivesTransform = true;
+                    m_Tracker.AlignYawTo(currentYaw);
+                }
+                m_Filter.Reset();
+                m_Yaw.Reset();
+                m_Drift.Restart();
+                m_HeldCorrection = Quaternion.identity;
+                m_HasAccelerationCorrection = false;
+                m_LastArTimestampNs = 0;
+                m_CameraClock.Reset();
+                m_Tracking = false;
+                m_ConsecutiveRejections = 0;
+                m_ConsecutiveMismatches = 0;
+                transform.localPosition = frozenPos;
+                if (m_ModeToggle != null)
+                    m_ModeToggle.Selected = false;
+                Debug.Log("[Pose] Blocco 3DoF (Viaggio/Raffreddamento) ON: solo rotazione stabile, finestre fisse");
+                return;
+            }
+
+            if (IsThreeDofLocked)
+                return;
+
+            Debug.Log("[Pose] Blocco 3DoF (Viaggio/Raffreddamento) OFF");
+            if (m_HasModeBeforeTravel && m_ModeBeforeTravel == Mode.SixDof)
+            {
+                m_HasModeBeforeTravel = false;
+                SetMode(Mode.SixDof, force: false);
+            }
+            else
+            {
+                m_HasModeBeforeTravel = false;
+            }
+        }
+
         void SetMode(Mode mode, bool force)
         {
+            if (IsThreeDofLocked && mode == Mode.SixDof)
+            {
+                m_ModeBeforeTravel = Mode.SixDof;
+                m_HasModeBeforeTravel = true;
+                mode = Mode.ThreeDof;
+            }
+
             if (mode == m_Mode && !force)
                 return;
 
             ModeChanging?.Invoke(mode);
             m_Mode = mode;
             var sixDof = mode == Mode.SixDof;
-            m_ArPose.enabled = sixDof;
-            m_Tracker.DrivesTransform = !sixDof;
+            if (m_ArPose != null)
+                m_ArPose.enabled = sixDof;
+            if (m_Tracker != null)
+                m_Tracker.DrivesTransform = !sixDof;
             m_Filter.Reset();
             m_Yaw.Reset();
             m_Drift.Restart();
@@ -206,7 +310,8 @@ namespace CardboardXR.Stereo
             if (!sixDof)
             {
                 transform.localPosition = Vector3.zero;
-                m_Tracker.Recenter();
+                if (m_Tracker != null)
+                    m_Tracker.Recenter();
             }
 
             if (m_ModeToggle != null)
@@ -231,6 +336,8 @@ namespace CardboardXR.Stereo
             UpdatePose();
             LogStats();
         }
+
+        void LateUpdate() => SpatialWindowVisuals.UpdateGlassGyroOffset(transform.rotation);
 
         void UpdatePose()
         {

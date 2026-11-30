@@ -271,6 +271,11 @@ namespace ProjectBootstrap
             serializedRig.FindProperty("m_DistortionShader").objectReferenceValue = distortionShader;
             serializedRig.ApplyModifiedPropertiesWithoutUndo();
             var tracker = head.AddComponent<GyroHeadTracker>();
+            head.AddComponent<AudioListener>();
+            head.AddComponent<SpatialAudioEngine>();
+            head.AddComponent<ThermalFramePacer>();
+            head.AddComponent<ScreenRecorderController>();
+            head.AddComponent<ThermalCoolingController>();
             head.AddComponent<FrameTimingLog>();
             head.AddComponent<PerformanceLog>();
             var (poseSource, origin, arCamera, arViewOnly) = BuildViewerSetup(rig);
@@ -285,8 +290,12 @@ namespace ProjectBootstrap
             var mediaWindow = demosObject.AddComponent<MediaControllerWindow>();
             var notifOverlay = demosObject.AddComponent<NotificationOverlayController>();
             var notifCenter = demosObject.AddComponent<NotificationCenterWindow>();
+            var controlCenter = demosObject.AddComponent<ControlCenterWindow>();
+            var cleanConfirm = demosObject.AddComponent<CleanSpaceConfirmWindow>();
+            var coolingConfirm = demosObject.AddComponent<CoolingConfirmWindow>();
+            var systemAlertPopup = demosObject.AddComponent<SystemAlertPopupWindow>();
             var (toolbar, panel, clockSlot, clockText, batteryText, notifBadge, notifBadgeText) =
-                BuildToolbar(environment, torch, demos, mediaWindow, notifCenter);
+                BuildToolbar(environment, torch, demos, notifCenter, controlCenter);
             var envToggle = toolbar[1];
             var envNext = toolbar[3];
             var torchToggle = toolbar[4];
@@ -308,7 +317,7 @@ namespace ProjectBootstrap
             BuildSpatialLocator(origin, fusion, boundary, arCamera, placementReticleShader);
             BuildHands(origin, fusion, poseSource, arCamera, passthrough, unlit, handSilhouetteShader);
             ArrangeToolbar(panel, clockSlot, toolbar);
-            var settings = BuildSettings(origin, fusion, panel, clockText, batteryText, toolbar[6], toolbar[7], notifBadge, notifBadgeText);
+            var settings = BuildSettings(origin, fusion, panel, clockText, batteryText, toolbar[6], toolbar[7], toolbar[8], notifBadge, notifBadgeText);
             BuildLibrary(panel, demos, settings, toolbar[0], toolbar[5], catalog);
             BuildArDebugView(origin, rig, fusion, boundary, arCamera, arViewOnly);
             BuildPassthrough(passthrough, fusion, rig, arCamera, null, passthroughShader);
@@ -316,7 +325,7 @@ namespace ProjectBootstrap
             BuildTorch(torch, passthrough, torchToggle);
             BuildLighting(origin, fusion, passthrough, arCamera);
             BuildDemos(demosObject, demos, catalog, fusion, rig, passthrough, boundary, origin, settings,
-                onboarding, mediaWindow, notifOverlay, notifCenter);
+                onboarding, mediaWindow, notifOverlay, notifCenter, controlCenter, cleanConfirm, coolingConfirm, systemAlertPopup);
 
             EditorSceneManager.SaveScene(scene, CoreScene);
             return catalog;
@@ -401,7 +410,9 @@ namespace ProjectBootstrap
         static void BuildDemos(GameObject demosObject, DemoManager demos, DemoCatalog catalog, HeadPoseFusion fusion,
             StereoRig rig, PassthroughController passthrough, RoomBoundary boundary, GameObject origin, SettingsSummoner settings,
             ShizukuOnboardingController onboarding, MediaControllerWindow mediaWindow,
-            NotificationOverlayController notifOverlay, NotificationCenterWindow notifCenter)
+            NotificationOverlayController notifOverlay, NotificationCenterWindow notifCenter,
+            ControlCenterWindow controlCenter, CleanSpaceConfirmWindow cleanConfirm, CoolingConfirmWindow coolingConfirm,
+            SystemAlertPopupWindow systemAlertPopup)
         {
             var core = demosObject.AddComponent<CoreServices>();
             var serializedCore = new SerializedObject(core);
@@ -442,7 +453,31 @@ namespace ProjectBootstrap
             var serializedNotifCenter = new SerializedObject(notifCenter);
             serializedNotifCenter.FindProperty("m_Fusion").objectReferenceValue = fusion;
             serializedNotifCenter.FindProperty("m_Demos").objectReferenceValue = demos;
+            serializedNotifCenter.FindProperty("m_Rig").objectReferenceValue = rig;
             serializedNotifCenter.ApplyModifiedPropertiesWithoutUndo();
+
+            var serializedControlCenter = new SerializedObject(controlCenter);
+            serializedControlCenter.FindProperty("m_Fusion").objectReferenceValue = fusion;
+            serializedControlCenter.FindProperty("m_Rig").objectReferenceValue = rig;
+            serializedControlCenter.FindProperty("m_Passthrough").objectReferenceValue = passthrough;
+            serializedControlCenter.FindProperty("m_Demos").objectReferenceValue = demos;
+            serializedControlCenter.ApplyModifiedPropertiesWithoutUndo();
+
+            var serializedCleanConfirm = new SerializedObject(cleanConfirm);
+            serializedCleanConfirm.FindProperty("m_Fusion").objectReferenceValue = fusion;
+            serializedCleanConfirm.FindProperty("m_Rig").objectReferenceValue = rig;
+            serializedCleanConfirm.FindProperty("m_Demos").objectReferenceValue = demos;
+            serializedCleanConfirm.ApplyModifiedPropertiesWithoutUndo();
+
+            var serializedCoolingConfirm = new SerializedObject(coolingConfirm);
+            serializedCoolingConfirm.FindProperty("m_Fusion").objectReferenceValue = fusion;
+            serializedCoolingConfirm.FindProperty("m_Rig").objectReferenceValue = rig;
+            serializedCoolingConfirm.ApplyModifiedPropertiesWithoutUndo();
+
+            var serializedSystemAlert = new SerializedObject(systemAlertPopup);
+            serializedSystemAlert.FindProperty("m_Fusion").objectReferenceValue = fusion;
+            serializedSystemAlert.FindProperty("m_Gaze").objectReferenceValue = fusion.GetComponent<GazePointer>();
+            serializedSystemAlert.ApplyModifiedPropertiesWithoutUndo();
 
             // The lobby opens Shizuku onboarding on first launch, then opens the app library.
             var flow = demosObject.AddComponent<LobbyFlow>();
@@ -927,11 +962,12 @@ namespace ProjectBootstrap
         // and Torcia (quick LED flashlight toggle).
         static (M3Button[] items, RectTransform panel, RectTransform clockSlot, TMP_Text clockText,
             TMP_Text batteryText, GameObject notifBadge, TMP_Text notifBadgeText) BuildToolbar(EnvironmentManager environment,
-            TorchManager torch, DemoManager demos, MediaControllerWindow mediaWindow, NotificationCenterWindow notifCenter)
+            TorchManager torch, DemoManager demos, NotificationCenterWindow notifCenter,
+            ControlCenterWindow controlCenter)
         {
             // Low, out of the way, until SettingsSummoner opens it in front of the user.
             const float pitch = -30f;
-            var panel = M3.Canvas("Gaze Panel", null, new Vector2(620f, k_ToolbarHeight), M3Theme.k_OverlayDistance,
+            var panel = M3.Canvas("Gaze Panel", null, new Vector2(692f, k_ToolbarHeight), M3Theme.k_OverlayDistance,
                 M3Theme.SurfaceContainerHigh, M3Theme.k_ShapeFull);
             panel.gameObject.AddComponent<GazeCanvas>();
             // In front of the origin, where the head starts, tilted to face it.
@@ -948,16 +984,19 @@ namespace ProjectBootstrap
             batteryText.fontSize = 12f;
             batteryText.textWrappingMode = TextWrappingModes.NoWrap;
 
-            var items = new M3Button[8];
+            var items = new M3Button[9];
             var library = demos.gameObject.AddComponent<AppLibrary>();
             items[0] = ToolbarItem(panel, "Apps", "apps", "Apps", library.Toggle);
             items[1] = ToolbarItem(panel, "Environment", "landscape", "Ambienti", environment.OpenPicker);
             items[3] = ToolbarItem(panel, "ExitEnvironment", "view_in_ar", "Esci", environment.ExitEnvironment);
             items[3].gameObject.SetActive(false);
             items[4] = ToolbarItem(panel, "Torch", "flashlight_on", "Torcia", torch.Toggle);
-            items[5] = ToolbarItem(panel, "Reorder", "swap_horiz", "Riordina", library.ToggleReorderMode);
-            items[6] = ToolbarItem(panel, "Media", "music_note", "Media", mediaWindow.Toggle);
+            items[5] = ToolbarItem(panel, "Reorder", "swap_horiz", "Gestisci app", library.ToggleReorderMode);
+            items[6] = ToolbarItem(panel, "Clean", "delete", "Pulisci", SettingsPanelHub.RequestCleanSpace);
             items[7] = ToolbarItem(panel, "Notifications", "notifications", "Notifiche", notifCenter.Toggle);
+            items[8] = M3.ToolbarItem("ControlCenter", panel, "tune", "Controllo", new Vector2(0f, k_ToolbarItemY), k_ToolbarItemWidth,
+                controlCenter.Toggle, height: k_ToolbarItemHeight, indicatorWidth: 46f, indicatorHeight: 28f,
+                iconSize: 20f, labelFontSize: 11.5f, iconSprite: M3Shapes.ControlCenterSwitches);
 
             var badgeImg = M3.Surface("Badge", (RectTransform)items[7].transform, new Vector2(15f, 19f),
                 new Vector2(18f, 18f), new Color(0.92f, 0.24f, 0.28f, 1f), M3Theme.k_ShapeFull,
@@ -987,7 +1026,8 @@ namespace ProjectBootstrap
         // button that appears between thumb and index finger while a palm faces the user, and a round
         // X under the panel to close it.
         static SettingsSummoner BuildSettings(GameObject origin, HeadPoseFusion fusion, RectTransform panel,
-            TMP_Text clockText, TMP_Text batteryText, M3Button mediaBtn, M3Button notifBtn, GameObject notifBadge, TMP_Text notifBadgeText)
+            TMP_Text clockText, TMP_Text batteryText, M3Button cleanBtn, M3Button notifBtn, M3Button controlCenterBtn,
+            GameObject notifBadge, TMP_Text notifBadgeText)
         {
             var summoner = origin.AddComponent<SettingsSummoner>();
             // Shown by hand, not looked at, so it has no GazeCanvas. At arm's length, sized for there.
@@ -1006,8 +1046,9 @@ namespace ProjectBootstrap
             serialized.FindProperty("m_Button").objectReferenceValue = button;
             serialized.FindProperty("m_ToolbarClockText").objectReferenceValue = clockText;
             serialized.FindProperty("m_ToolbarBatteryText").objectReferenceValue = batteryText;
-            serialized.FindProperty("m_ToolbarMediaBtn").objectReferenceValue = mediaBtn;
+            serialized.FindProperty("m_ToolbarCleanBtn").objectReferenceValue = cleanBtn;
             serialized.FindProperty("m_ToolbarNotifBtn").objectReferenceValue = notifBtn;
+            serialized.FindProperty("m_ToolbarControlCenterBtn").objectReferenceValue = controlCenterBtn;
             serialized.FindProperty("m_ToolbarNotifBadge").objectReferenceValue = notifBadge;
             serialized.FindProperty("m_ToolbarNotifBadgeText").objectReferenceValue = notifBadgeText;
             serialized.ApplyModifiedPropertiesWithoutUndo();
@@ -1048,7 +1089,7 @@ namespace ProjectBootstrap
         // Orders the items into their groups, with a divider before each group after the first.
         static void ArrangeToolbar(RectTransform panel, RectTransform clockSlot, M3Button[] items)
         {
-            // Clock | Apps, Riordina | Scan Room (conditional) | Ambienti, Cambia (conditional), Torcia, Media, Notifiche.
+            // Clock | Apps, Gestisci app | Scan Room (conditional) | Ambienti, Esci (conditional), Torcia, Pulisci, Notifiche, Controllo.
             var rects = new[]
             {
                 clockSlot,
@@ -1060,8 +1101,9 @@ namespace ProjectBootstrap
                 (RectTransform)items[4].transform,
                 (RectTransform)items[6].transform,
                 (RectTransform)items[7].transform,
+                (RectTransform)items[8].transform,
             };
-            var groups = new[] { 0, 1, 1, 2, 3, 3, 3, 3, 3 };
+            var groups = new[] { 0, 1, 1, 2, 3, 3, 3, 3, 3, 3 };
             var dividers = new Image[4];
             for (var g = 1; g < dividers.Length; g++)
             {

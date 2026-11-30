@@ -27,6 +27,55 @@ namespace CardboardXR.UI
 
         public const float k_DividerHeight = 40f;
 
+        public RectTransform[] Items => m_Items;
+        public Image[] Dividers => m_Dividers;
+
+        public void AppendItem(RectTransform item, int group, Image divider = null)
+        {
+            if (item == null)
+                return;
+            var oldLen = m_Items != null ? m_Items.Length : 0;
+            var nextItems = new RectTransform[oldLen + 1];
+            var nextGroups = new int[oldLen + 1];
+            for (var i = 0; i < oldLen; i++)
+            {
+                nextItems[i] = m_Items[i];
+                nextGroups[i] = i < (m_Groups?.Length ?? 0) ? m_Groups[i] : 0;
+            }
+            nextItems[oldLen] = item;
+            nextGroups[oldLen] = group;
+            m_Items = nextItems;
+            m_Groups = nextGroups;
+
+            if (divider != null && group >= 0)
+            {
+                var divLen = m_Dividers != null ? m_Dividers.Length : 0;
+                if (group >= divLen)
+                {
+                    var nextDivs = new Image[group + 1];
+                    for (var i = 0; i < divLen; i++)
+                        nextDivs[i] = m_Dividers[i];
+                    m_Dividers = nextDivs;
+                }
+                m_Dividers[group] = divider;
+            }
+            Layout();
+        }
+
+        public void SetMetrics(float itemWidth, float padding, float dividerGap)
+        {
+            if (Mathf.Approximately(m_ItemWidth, itemWidth) &&
+                Mathf.Approximately(m_Padding, padding) &&
+                Mathf.Approximately(m_DividerGap, dividerGap))
+            {
+                return;
+            }
+            m_ItemWidth = itemWidth;
+            m_Padding = padding;
+            m_DividerGap = dividerGap;
+            Layout();
+        }
+
         public void Initialize(RectTransform[] items, int[] groups, Image[] dividers, RectTransform[] fullWidth, float itemWidth,
             float padding, float itemY, float dividerGap = 16f)
         {

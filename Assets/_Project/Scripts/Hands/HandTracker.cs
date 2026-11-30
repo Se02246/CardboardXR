@@ -219,6 +219,7 @@ namespace CardboardXR.Hands
         int m_AxesVariant;
         Matrix4x4 m_DisplayMatrix;
         bool m_LoggedSetup;
+        bool m_UsedArCameraPose;
 
         readonly Vector2[] m_ImageLandmarks = new Vector2[HandGeometry.JointCount];
         readonly Vector3[] m_MetricLandmarks = new Vector3[HandGeometry.JointCount];
@@ -333,9 +334,19 @@ namespace CardboardXR.Hands
             Lose();
         }
 
+        void OnApplicationPause(bool paused)
+        {
+            Forget();
+            m_Poses.Clear();
+            m_LastImageNs = 0;
+            m_ResultImageNs = 0;
+            m_HasAxes = false;
+            m_CameraClock.Reset();
+        }
+
         void OnCameraFrame(ARCameraFrameEventArgs args)
         {
-            if (m_HasAxes || !args.displayMatrix.HasValue)
+            if (!args.displayMatrix.HasValue)
                 return;
             m_DisplayMatrix = args.displayMatrix.Value;
             if (m_AxesVariant is >= 1 and <= 8)
@@ -343,6 +354,23 @@ namespace CardboardXR.Hands
             else
                 HandGeometry.ImageAxesOnScreen(m_DisplayMatrix, out m_ImageXOnScreen, out m_ImageYOnScreen);
             m_HasAxes = true;
+        }
+
+        public static bool ResolveCameraWorldPose(bool arTracking, Vector3 sessionCamWorldPos, Quaternion sessionCamWorldRot,
+            Vector3 headPos, Quaternion headRot, out Vector3 camPos, out Quaternion camRot,
+            float maxAngleDeg = 10f, float maxDistanceMeters = 0.20f)
+        {
+            if (arTracking &&
+                Quaternion.Angle(sessionCamWorldRot, headRot) <= maxAngleDeg &&
+                Vector3.Distance(sessionCamWorldPos, headPos) <= maxDistanceMeters)
+            {
+                camPos = sessionCamWorldPos;
+                camRot = sessionCamWorldRot;
+                return true;
+            }
+            camPos = headPos;
+            camRot = headRot;
+            return false;
         }
 
         void Update()
@@ -816,13 +844,28 @@ namespace CardboardXR.Hands
             var heldTip = m_ResultJoints[HandGeometry.IndexTip];
             var shownPalm = PalmCentre(Joints);
             var heldPalm = PalmCentre(m_ResultJoints);
+            var sessionCamWorldPos = transform.TransformPoint(pose.position);
+            var sessionCamWorldRot = transform.rotation * pose.rotation;
+            var headPos = m_Fusion != null ? m_Fusion.transform.position : sessionCamWorldPos;
+            var headRot = (m_Fusion != null && m_Fusion.TryGetWorldRotationAt(imageNs, out var captureRot))
+                ? captureRot
+                : (m_Fusion != null ? m_Fusion.transform.rotation : sessionCamWorldRot);
+            var usedAr = ResolveCameraWorldPose(m_Fusion != null && m_Fusion.IsArTracking,
+                sessionCamWorldPos, sessionCamWorldRot, headPos, headRot, out var camPos, out var camRot);
+            if (IsTracking && usedAr != m_UsedArCameraPose)
+            {
+                foreach (var filter in m_JointFilters)
+                    filter.Reset();
+            }
+            m_UsedArCameraPose = usedAr;
+
             for (var i = 0; i < HandGeometry.JointCount; i++)
             {
                 var joint = m_CameraJoints[i];
                 // The AR camera's local space has x right, y up and z forward on the screen.
                 var across = m_ImageXOnScreen * joint.x + m_ImageYOnScreen * joint.y;
-                var session = pose.position + pose.rotation * new Vector3(across.x, across.y, joint.z);
-                m_ResultJoints[i] = m_JointFilters[i].Filter(transform.TransformPoint(session), imageNs * 1e-9);
+                var world = camPos + camRot * new Vector3(across.x, across.y, joint.z);
+                m_ResultJoints[i] = m_JointFilters[i].Filter(world, imageNs * 1e-9);
             }
             m_HandSpeed = hasSpeed
                 ? Vector3.Lerp(m_HandSpeed, (PalmCentre(m_ResultJoints) - heldPalm) / (float)gap, k_SpeedBlend)
@@ -969,6 +1012,7 @@ namespace CardboardXR.Hands
             m_DepthFilter.Reset();
             m_HandSpeed = Vector3.zero;
             m_HasGoodShape = false;
+            m_UsedArCameraPose = false;
         }
 
         // Where the hand was when it went. One that left the camera's view goes at the frame's edge,

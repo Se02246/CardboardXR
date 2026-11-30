@@ -149,5 +149,26 @@ namespace CardboardXR.Demos.Video.Tests
 
         static void AssertClose(Vector3 expected, Vector3 actual) =>
             Assert.Less(Vector3.Distance(expected, actual), 1e-5f, $"{actual} isn't {expected}");
+
+        [Test]
+        public void ImportedVideoHelpersSanitizeNamesFormatMetadataAndProtectBundled()
+        {
+            Assert.AreEqual("clip_360.mp4", VideoLibrary.SanitizeImportedFileName("  clip:360.mp4 "));
+            Assert.AreEqual("Holiday.mp4", VideoLibrary.SanitizeImportedFileName("Holiday"));
+            Assert.AreEqual("vr_clip.mov", VideoLibrary.SanitizeImportedFileName("vr_clip.mov"));
+
+            Assert.AreEqual("2:05 • 3840×1920 • 360°",
+                VideoLibrary.FormatPhoneVideoMeta(125_000, 3840, 1920, "mountain.mp4"));
+            Assert.AreEqual("1:10 • 1920×1080 • 180°",
+                VideoLibrary.FormatPhoneVideoMeta(70_000, 1920, 1080, "park_vr180_sbs.mp4"));
+            Assert.AreEqual("0:45 • 1920×1080",
+                VideoLibrary.FormatPhoneVideoMeta(45_000, 1920, 1080, "normal.mp4"));
+
+            Assert.IsFalse(VideoLibrary.DeleteUserVideo(new VideoEntry
+            {
+                Title = "Sample_360",
+                Url = System.IO.Path.Combine(Application.streamingAssetsPath, "Sample_360.mp4"),
+            }));
+        }
     }
 }

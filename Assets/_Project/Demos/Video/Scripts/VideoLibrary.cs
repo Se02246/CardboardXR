@@ -177,5 +177,59 @@ namespace CardboardXR.Demos.Video
             var files = Directory.GetFiles(folder);
             return files.Length > 0 ? files[0] : null;
         }
+
+        public static string SanitizeImportedFileName(string rawName)
+        {
+            var trimmed = string.IsNullOrWhiteSpace(rawName) ? "Video_360.mp4" : rawName.Trim();
+            foreach (var bad in Path.GetInvalidFileNameChars())
+                trimmed = trimmed.Replace(bad, '_');
+            trimmed = trimmed.Replace('/', '_').Replace('\\', '_');
+            if (string.IsNullOrWhiteSpace(trimmed))
+                trimmed = "Video_360.mp4";
+            var ext = Path.GetExtension(trimmed);
+            if (string.IsNullOrEmpty(ext) || Array.IndexOf(k_Extensions, ext.ToLowerInvariant()) < 0)
+            {
+                var stem = Path.GetFileNameWithoutExtension(trimmed);
+                trimmed = (string.IsNullOrWhiteSpace(stem) ? "Video_360" : stem) + ".mp4";
+            }
+            return trimmed;
+        }
+
+        public static string FormatPhoneVideoMeta(long durationMs, int width, int height, string fileName = null)
+        {
+            var secs = (int)Math.Max(0L, durationMs / 1000L);
+            var clock = secs >= 3600
+                ? $"{secs / 3600}:{secs / 60 % 60:00}:{secs % 60:00}"
+                : $"{secs / 60}:{secs % 60:00}";
+            var res = width > 0 && height > 0 ? $" • {width}×{height}" : "";
+            var tag = "";
+            if (!string.IsNullOrEmpty(fileName) && (fileName.IndexOf("180", StringComparison.OrdinalIgnoreCase) >= 0))
+                tag = " • 180°";
+            else if ((width > 0 && height > 0 && Mathf.Abs((float)width / height - 2f) < 0.15f) ||
+                     (!string.IsNullOrEmpty(fileName) && fileName.IndexOf("360", StringComparison.OrdinalIgnoreCase) >= 0))
+                tag = " • 360°";
+            return clock + res + tag;
+        }
+
+        public static bool DeleteUserVideo(VideoEntry entry)
+        {
+            if (entry == null || string.IsNullOrEmpty(entry.Url))
+                return false;
+            try
+            {
+                var full = Path.GetFullPath(entry.Url);
+                var folder = Path.GetFullPath(VideoFolder);
+                if (!full.StartsWith(folder, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (!File.Exists(full))
+                    return false;
+                File.Delete(full);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
     }
 }

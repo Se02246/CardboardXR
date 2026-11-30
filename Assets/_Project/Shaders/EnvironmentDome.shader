@@ -10,6 +10,12 @@ Shader "CardboardXR/EnvironmentDome"
         _FromMap ("Previous Equirectangular Panorama", 2D) = "black" {}
         _UseProcedural ("Use Dark Cinema Gradient", Float) = 0.0
         _FromProcedural ("Use Previous Dark Cinema Gradient", Float) = 0.0
+        _CinemaFloorColor ("Cinema Floor Color", Color) = (0.015, 0.018, 0.028, 1.0)
+        _CinemaZenithColor ("Cinema Zenith Color", Color) = (0.022, 0.030, 0.055, 1.0)
+        _CinemaHorizonColor ("Cinema Horizon Color", Color) = (0.0022, 0.0044, 0.0088, 1.0)
+        _FromCinemaFloorColor ("Previous Cinema Floor Color", Color) = (0.015, 0.018, 0.028, 1.0)
+        _FromCinemaZenithColor ("Previous Cinema Zenith Color", Color) = (0.022, 0.030, 0.055, 1.0)
+        _FromCinemaHorizonColor ("Previous Cinema Horizon Color", Color) = (0.0022, 0.0044, 0.0088, 1.0)
         _Exposure ("Exposure", Float) = 1.0
         _Immersion ("Immersion Reveal", Range(0.0, 1.0)) = 1.0
         _RevealDirection ("Reveal Direction", Float) = 1.0
@@ -17,6 +23,7 @@ Shader "CardboardXR/EnvironmentDome"
         _Crossfade ("Environment Crossfade", Range(0.0, 1.0)) = 1.0
         _CrossfadeOriginDir ("Crossfade Origin Direction", Vector) = (0, 0, 1, 0)
         _TransitionGlow ("Transition Edge Glow", Range(0.0, 1.0)) = 0.42
+        _FocusDimAmount ("Modal Focus Dim", Range(0.0, 1.0)) = 0.0
     }
 
     SubShader
@@ -54,6 +61,12 @@ Shader "CardboardXR/EnvironmentDome"
                 float4 _FromMap_ST;
                 float _UseProcedural;
                 float _FromProcedural;
+                float4 _CinemaFloorColor;
+                float4 _CinemaZenithColor;
+                float4 _CinemaHorizonColor;
+                float4 _FromCinemaFloorColor;
+                float4 _FromCinemaZenithColor;
+                float4 _FromCinemaHorizonColor;
                 float _Exposure;
                 float _Immersion;
                 float _RevealDirection;
@@ -61,7 +74,9 @@ Shader "CardboardXR/EnvironmentDome"
                 float _Crossfade;
                 float4 _CrossfadeOriginDir;
                 float _TransitionGlow;
+                float _FocusDimAmount;
             CBUFFER_END
+            float _CinemaDimAmount;
 
             struct Attributes
             {
@@ -88,27 +103,24 @@ Shader "CardboardXR/EnvironmentDome"
                 return lenSq > 1e-6 ? v * rsqrt(lenSq) : float3(0.0, 0.0, 1.0);
             }
 
-            half3 SampleProceduralCinema(float3 dir)
+            half3 SampleProceduralCinema(float3 dir, half3 floorCol, half3 zenithCol, half3 horizonCol)
             {
-                // Sleek dark minimalist architectural cinema dome (deep midnight indigo + subtle horizon band).
                 half up = saturate(dir.y * 0.5 + 0.5);
-                half horizonGlow = exp(-abs(dir.y) * 9.0) * 0.055h;
-                half3 floorCol = half3(0.015h, 0.018h, 0.028h);
-                half3 zenithCol = half3(0.022h, 0.030h, 0.055h);
-                return lerp(floorCol, zenithCol, up) + half3(0.04h, 0.08h, 0.16h) * horizonGlow;
+                half horizonGlow = exp(-abs(dir.y) * 7.5);
+                return lerp(floorCol, zenithCol, up) + horizonCol * horizonGlow;
             }
 
             half3 SampleTargetEnv(float3 dir, float2 uv)
             {
                 if (_UseProcedural > 0.5)
-                    return SampleProceduralCinema(dir);
+                    return SampleProceduralCinema(dir, (half3)_CinemaFloorColor.rgb, (half3)_CinemaZenithColor.rgb, (half3)_CinemaHorizonColor.rgb);
                 return SAMPLE_TEXTURE2D_LOD(_BaseMap, sampler_BaseMap, uv, 0).rgb * (half)_Exposure;
             }
 
             half3 SampleFromEnv(float3 dir, float2 uv)
             {
                 if (_FromProcedural > 0.5)
-                    return SampleProceduralCinema(dir);
+                    return SampleProceduralCinema(dir, (half3)_FromCinemaFloorColor.rgb, (half3)_FromCinemaZenithColor.rgb, (half3)_FromCinemaHorizonColor.rgb);
                 return SAMPLE_TEXTURE2D_LOD(_FromMap, sampler_FromMap, uv, 0).rgb * (half)_Exposure;
             }
 
@@ -150,7 +162,17 @@ Shader "CardboardXR/EnvironmentDome"
                 }
 
                 if (_Immersion >= 0.9995)
+                {
+                    if (_FocusDimAmount > 0.001)
+                    {
+                        half luma = dot(envCol, half3(0.299h, 0.587h, 0.114h));
+                        envCol = lerp(envCol, half3(luma, luma, luma), (half)(_FocusDimAmount * 0.10));
+                        envCol *= (half)(1.0 - _FocusDimAmount * 0.20);
+                    }
+                    if (_CinemaDimAmount > 0.001)
+                        envCol *= (half)lerp(1.0, 0.08, saturate(_CinemaDimAmount));
                     return half4(envCol, 1.0h);
+                }
 
                 float3 originRev = SafeDir(_RevealOriginDir.xyz);
                 float angRev = 0.5 - 0.5 * dot(dir, originRev);
@@ -175,6 +197,14 @@ Shader "CardboardXR/EnvironmentDome"
                 half3 glowCol = half3(0.82h, 0.91h, 1.00h);
                 envCol = lerp(envCol, max(envCol, glowCol), (half)(rim * _TransitionGlow * 0.42));
                 envCol += glowCol * (half)(rim * _TransitionGlow * 0.20);
+                if (_FocusDimAmount > 0.001)
+                {
+                    half luma = dot(envCol, half3(0.299h, 0.587h, 0.114h));
+                    envCol = lerp(envCol, half3(luma, luma, luma), (half)(_FocusDimAmount * 0.10));
+                    envCol *= (half)(1.0 - _FocusDimAmount * 0.20);
+                }
+                if (_CinemaDimAmount > 0.001)
+                    envCol *= (half)lerp(1.0, 0.08, saturate(_CinemaDimAmount));
 
                 return half4(envCol, (half)saturate(alpha));
             }

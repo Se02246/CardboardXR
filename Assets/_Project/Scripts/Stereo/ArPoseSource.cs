@@ -87,6 +87,15 @@ namespace CardboardXR.Stereo
                 m_InputManager.enabled = false;
         }
 
+        void OnApplicationPause(bool paused)
+        {
+            m_HasSample = false;
+            m_CameraTimestampNs = 0;
+            m_TrackingState = TrackingState.None;
+            if (!paused)
+                m_CameraConfigApplied = false;
+        }
+
         void OnCameraFrame(ARCameraFrameEventArgs args)
         {
             // frameReceived can repeat an image; count only new ones.

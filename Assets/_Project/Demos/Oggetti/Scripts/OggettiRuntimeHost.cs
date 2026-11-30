@@ -114,6 +114,16 @@ namespace CardboardXR.Demos.Oggetti
             m_ApiToken = SketchfabClient.SanitizeToken(PlayerPrefs.GetString(k_TokenPrefsKey, ""));
         }
 
+        void OnEnable()
+        {
+            SettingsPanelHub.ClearSpaceContentRequested += ClearAllObjects;
+        }
+
+        void OnDisable()
+        {
+            SettingsPanelHub.ClearSpaceContentRequested -= ClearAllObjects;
+        }
+
         void Configure(CoreServices core, Material baseMaterialTemplate)
         {
             if (baseMaterialTemplate != null)

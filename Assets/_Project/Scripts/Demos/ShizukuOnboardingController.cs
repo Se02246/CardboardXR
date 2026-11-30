@@ -114,6 +114,7 @@ namespace CardboardXR.Demos
                 M3Theme.k_OverlayDistance, M3Theme.SurfaceContainerHigh, M3Theme.k_ShapePanel);
             m_Panel.gameObject.AddComponent<GazeCanvas>();
             FloatingWindowHandle.Exclude(m_Panel);
+            WorldUi.MoveToOwnerScene(m_Panel.gameObject, this);
 
             M3.Icon("Badge Icon", m_Panel, "verified_user", 40f, new Vector2(0f, 178f), M3Theme.GlassAccent);
 
@@ -158,33 +159,33 @@ namespace CardboardXR.Demos
             switch (code)
             {
                 case SystemBridge.StatusReady:
-                    m_StatusText.text = notifOk
+                    m_StatusText.text = AppLocalization.Translate(notifOk
                         ? "Shizuku e accesso notifiche attivi!"
-                        : "Shizuku attivo! Premi Inizia per completare.";
+                        : "Shizuku attivo! Premi Inizia per completare.");
                     m_PrimaryBtn.Text = "Tutto pronto — Inizia";
                     m_PrimaryBtn.Icon = "check_circle";
                     m_PrimaryBtn.Interactable = true;
                     break;
                 case SystemBridge.StatusPermissionRequired:
-                    m_StatusText.text = "Shizuku in esecuzione • Autorizzazione richiesta";
+                    m_StatusText.text = AppLocalization.Translate("Shizuku in esecuzione • Autorizzazione richiesta");
                     m_PrimaryBtn.Text = "Autorizza Shizuku";
                     m_PrimaryBtn.Icon = "verified_user";
                     m_PrimaryBtn.Interactable = true;
                     break;
                 case SystemBridge.StatusConnecting:
-                    m_StatusText.text = "Connessione a Shizuku in corso...";
+                    m_StatusText.text = AppLocalization.Translate("Connessione a Shizuku in corso...");
                     m_PrimaryBtn.Text = "Connessione...";
                     m_PrimaryBtn.Icon = "refresh";
                     m_PrimaryBtn.Interactable = false;
                     break;
                 case SystemBridge.StatusNotInstalled:
-                    m_StatusText.text = "Shizuku non installato sul dispositivo";
+                    m_StatusText.text = AppLocalization.Translate("Shizuku non installato sul dispositivo");
                     m_PrimaryBtn.Text = "Apri Shizuku";
                     m_PrimaryBtn.Icon = "open_in_new";
                     m_PrimaryBtn.Interactable = true;
                     break;
                 default:
-                    m_StatusText.text = "Avvia il servizio Shizuku dall'app Shizuku";
+                    m_StatusText.text = AppLocalization.Translate("Avvia il servizio Shizuku dall'app Shizuku");
                     m_PrimaryBtn.Text = "Apri Shizuku";
                     m_PrimaryBtn.Icon = "open_in_new";
                     m_PrimaryBtn.Interactable = true;

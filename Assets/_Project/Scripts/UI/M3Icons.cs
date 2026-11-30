@@ -16,6 +16,7 @@ namespace CardboardXR.UI
             ["pinch"] = 0xeb38,
             ["qr_code_scanner"] = 0xf206,
             ["smartphone"] = 0xe32c,
+            ["tablet"] = 0xe32f,
             ["view_agenda"] = 0xe8e9,
             ["replay_10"] = 0xe059,
             ["forward_10"] = 0xe056,
@@ -76,6 +77,14 @@ namespace CardboardXR.UI
             ["search"] = 0xe8b6,
             ["photo_library"] = 0xe413,
             ["verified_user"] = 0xe8e8,
+            ["tune"] = 0xe429,
+            ["wifi"] = 0xe63e,
+            ["bluetooth"] = 0xe1a7,
+            ["do_not_disturb_on"] = 0xe644,
+            ["dark_mode"] = 0xe51c,
+            ["brightness_6"] = 0xe3ab,
+            ["battery_std"] = 0xe1a5,
+            ["battery_charging_full"] = 0xe1a3,
         };
 
         // The icon's character, for a TMP text set in the icon font; empty for an unknown name.

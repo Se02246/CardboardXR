@@ -16,6 +16,8 @@ namespace CardboardXR.Stereo
     public class LensDistortion
     {
         public const int MeshResolution = 40;
+        public const float k_ChromaticRedScale = -0.015f;
+        public const float k_ChromaticBlueScale = 0.018f;
 
         // Assumed bezel between the tray and the screen's lit area.
         const float k_DefaultBorderSizeMeters = 0.003f;
@@ -53,6 +55,31 @@ namespace CardboardXR.Stereo
         // Angles from the eye's optical axis to the edges of its view, in radians:
         // (left, right, bottom, top).
         public Vector4 GetFieldOfView(Eye eye) => m_FieldOfView[(int)eye];
+
+        // Normalized [0..1] UV of the lens optical axis inside this eye's render texture.
+        public Vector2 GetOpticalCenterUv(Eye eye)
+        {
+            var fov = m_FieldOfView[(int)eye];
+            var tanL = Mathf.Tan(fov.x);
+            var tanR = Mathf.Tan(fov.y);
+            var tanB = Mathf.Tan(fov.z);
+            var tanT = Mathf.Tan(fov.w);
+            return new Vector2(
+                tanL / Mathf.Max(1e-4f, tanL + tanR),
+                tanB / Mathf.Max(1e-4f, tanB + tanT));
+        }
+
+        // Computes inverse radial chromatic pre-distortion UV for R/G/B dispersion compensation.
+        public static Vector2 ComputeChromaticChannelUv(Vector2 uv, Vector2 opticalCenterUv, float channelScale, float amount)
+        {
+            var a = Mathf.Clamp01(amount);
+            if (a <= 0.0001f)
+                return uv;
+            var offset = uv - opticalCenterUv;
+            var r2 = offset.sqrMagnitude;
+            var radialTerm = (0.70f + 0.90f * r2) * a;
+            return opticalCenterUv + offset * (1f + channelScale * radialTerm);
+        }
 
         // Eye position in head space, in meters: half the lens separation to either side.
         public Vector3 GetEyeOffset(Eye eye) =>

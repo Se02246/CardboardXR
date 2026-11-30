@@ -242,6 +242,17 @@ namespace CardboardXR.Stereo
                 m_Recenter = Quaternion.Euler(0f, -Quaternion.LookRotation(forward, up).eulerAngles.y, 0f);
         }
 
+        // Aligns 3DoF yaw to a target world heading so switching from 6DoF into Travel/Cooling Mode
+        // keeps every already-placed window in its exact visual position without snapping yaw to 0.
+        public void AlignYawTo(float desiredWorldYawDeg)
+        {
+            if (TryGetScreenInWorld(out var forward, out var up))
+            {
+                var rawYaw = Quaternion.LookRotation(forward, up).eulerAngles.y;
+                m_Recenter = Quaternion.Euler(0f, desiredWorldYawDeg - rawYaw, 0f);
+            }
+        }
+
         void UpdatePose()
         {
             if (!DrivesTransform || !TryGetScreenInWorld(out var forward, out var up))

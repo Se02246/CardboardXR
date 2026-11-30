@@ -32,6 +32,8 @@ namespace CardboardXR.Demos
         M3Button m_PlayPauseBtn;
         M3Button m_OpenAppBtn;
 
+        static MediaControllerWindow s_Instance;
+
         bool m_Shown;
         bool m_Subscribed;
         long m_DisplayPosMs;
@@ -39,14 +41,29 @@ namespace CardboardXR.Demos
         float m_PosAnchorTime;
         float m_OptimisticUntil;
 
-        void OnEnable() => SettingsPanelHub.MediaPanelRequested += OpenOrBringToFront;
+        public static bool IsShownGlobal => s_Instance != null && s_Instance.m_Shown;
 
-        void OnDisable() => SettingsPanelHub.MediaPanelRequested -= OpenOrBringToFront;
+        void Awake() => s_Instance = this;
+
+        void OnEnable()
+        {
+            s_Instance = this;
+            SettingsPanelHub.MediaPanelRequested += OpenOrBringToFront;
+            SettingsPanelHub.ClearSpaceContentRequested += Hide;
+        }
+
+        void OnDisable()
+        {
+            SettingsPanelHub.MediaPanelRequested -= OpenOrBringToFront;
+            SettingsPanelHub.ClearSpaceContentRequested -= Hide;
+        }
 
         void Start() => EnsureBridgeSubscribed();
 
         void OnDestroy()
         {
+            if (s_Instance == this)
+                s_Instance = null;
             if (m_Subscribed && SystemBridge.Instance != null)
                 SystemBridge.Instance.MediaChanged -= OnMediaChanged;
             m_Subscribed = false;
@@ -100,6 +117,7 @@ namespace CardboardXR.Demos
             m_Panel = M3.Canvas("Media Controller", null, new Vector2(k_Width, k_Height), k_Distance,
                 Color.clear, M3Theme.k_ShapePanel, style: VisionSurfaceStyle.Pure);
             m_Panel.gameObject.AddComponent<GazeCanvas>();
+            WorldUi.MoveToOwnerScene(m_Panel.gameObject, this);
 
             m_ArtImage = M3.RoundedScreen("AlbumArt", m_Panel, Vector2.zero, new Vector2(k_Width, k_Height),
                 M3Theme.k_ShapePanel, raycastTarget: true, rimStrength: 0.7f, sheenStrength: 0.22f);
@@ -169,17 +187,17 @@ namespace CardboardXR.Demos
 
             if (media.HasSession)
             {
-                m_AppText.text = string.IsNullOrEmpty(media.PackageName) ? "In riproduzione" : media.PackageName;
-                m_TitleText.text = string.IsNullOrEmpty(media.Title) ? "Senza titolo" : media.Title;
+                m_AppText.text = string.IsNullOrEmpty(media.PackageName) ? AppLocalization.Translate("In riproduzione") : media.PackageName;
+                m_TitleText.text = string.IsNullOrEmpty(media.Title) ? AppLocalization.Translate("Senza titolo") : media.Title;
                 m_ArtistText.text = string.IsNullOrEmpty(media.Artist)
                     ? (media.Album ?? "")
                     : (string.IsNullOrEmpty(media.Album) ? media.Artist : $"{media.Artist} • {media.Album}");
             }
             else
             {
-                m_AppText.text = "Gestore Multimediale";
-                m_TitleText.text = "Nessun contenuto in riproduzione";
-                m_ArtistText.text = "Avvia musica o video sul telefono";
+                m_AppText.text = AppLocalization.Translate("Gestore Multimediale");
+                m_TitleText.text = AppLocalization.Translate("Nessun contenuto in riproduzione");
+                m_ArtistText.text = AppLocalization.Translate("Avvia musica o video sul telefono");
             }
 
             m_PlayPauseBtn.Icon = media.HasSession && media.IsPlaying ? "pause" : "play_arrow";

@@ -746,5 +746,77 @@ namespace CardboardXR.Stereo.Tests
             var moveStep = HandJointsView.SmoothDisplayPoint(origin, new Vector3(0.010f, 0f, 0f), 1f / 60f);
             Assert.Greater(moveStep.x / 0.010f, 0.85f);
         }
+
+        [Test]
+        public void HandTracker_ResolveCameraWorldPose_FallsBackToHeadWhenDesynced()
+        {
+            var headPos = new Vector3(0.2f, 1.5f, 0.1f);
+            var headRot = Quaternion.Euler(10f, 45f, 0f);
+
+            // Aligned 6DoF (2 deg and 6 cm difference): keeps ARCore session camera pose.
+            var alignedPos = headPos + new Vector3(0.06f, 0f, 0f);
+            var alignedRot = Quaternion.Euler(12f, 45f, 0f);
+            Assert.IsTrue(HandTracker.ResolveCameraWorldPose(
+                true, alignedPos, alignedRot, headPos, headRot, out var outPos, out var outRot));
+            Assert.AreEqual(alignedPos, outPos);
+            Assert.AreEqual(alignedRot, outRot);
+
+            // Desynced rotation after standby/orientation shift (30 deg diff): falls back to head pose.
+            var desyncRot = Quaternion.Euler(10f, 75f, 0f);
+            Assert.IsFalse(HandTracker.ResolveCameraWorldPose(
+                true, alignedPos, desyncRot, headPos, headRot, out outPos, out outRot));
+            Assert.AreEqual(headPos, outPos);
+            Assert.AreEqual(headRot, outRot);
+
+            // Desynced position (0.45 m diff): falls back to head pose.
+            var desyncPos = headPos + new Vector3(0.45f, 0f, 0f);
+            Assert.IsFalse(HandTracker.ResolveCameraWorldPose(
+                true, desyncPos, alignedRot, headPos, headRot, out outPos, out outRot));
+            Assert.AreEqual(headPos, outPos);
+            Assert.AreEqual(headRot, outRot);
+
+            // AR tracking lost: falls back to head pose even when poses are close.
+            Assert.IsFalse(HandTracker.ResolveCameraWorldPose(
+                false, alignedPos, alignedRot, headPos, headRot, out outPos, out outRot));
+            Assert.AreEqual(headPos, outPos);
+            Assert.AreEqual(headRot, outRot);
+        }
+
+        [Test]
+        public void HandJointsView_OnApplicationPause_ClearsStaleDisplayState()
+        {
+            var go = new GameObject("HandJointsViewTest");
+            try
+            {
+                var view = go.AddComponent<HandJointsView>();
+                var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var hasDisplayField = typeof(HandJointsView).GetField("m_HasDisplayJoints", flags);
+                var hasSmoothedField = typeof(HandJointsView).GetField("m_HasSmoothedContour", flags);
+                var shownField = typeof(HandJointsView).GetField("m_Shown", flags);
+                var pauseMethod = typeof(HandJointsView).GetMethod("OnApplicationPause", flags);
+
+                hasDisplayField?.SetValue(view, true);
+                hasSmoothedField?.SetValue(view, true);
+                shownField?.SetValue(view, true);
+
+                pauseMethod?.Invoke(view, new object[] { true });
+                Assert.IsFalse((bool)hasDisplayField.GetValue(view));
+                Assert.IsFalse((bool)hasSmoothedField.GetValue(view));
+                Assert.IsFalse((bool)shownField.GetValue(view));
+
+                hasDisplayField?.SetValue(view, true);
+                hasSmoothedField?.SetValue(view, true);
+                shownField?.SetValue(view, true);
+
+                pauseMethod?.Invoke(view, new object[] { false });
+                Assert.IsFalse((bool)hasDisplayField.GetValue(view));
+                Assert.IsFalse((bool)hasSmoothedField.GetValue(view));
+                Assert.IsFalse((bool)shownField.GetValue(view));
+            }
+            finally
+            {
+                Object.DestroyImmediate(go);
+            }
+        }
     }
 }

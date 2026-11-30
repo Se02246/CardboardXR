@@ -39,10 +39,13 @@ namespace CardboardXR.Hands
         static bool s_GyroWindowEnabled = true;
 
         public static bool IsConnected { get; private set; }
-        public static bool IsSinglePinchMode { get; private set; }
+        public static bool IsSinglePinchMode { get; private set; } = true;
         public static float RotarySteps { get; private set; }
         // Wrist angular delta since the last frame while grabbing, in radians: x = yaw (+right), y = pitch (+up).
         public static Vector2 GyroDeltaRad { get; private set; }
+        public static int VirtualHoldDowns { get; private set; }
+        public static int VirtualHoldUps { get; private set; }
+        public static bool IsVirtualHeld { get; private set; }
 
         public static bool GyroWindowControlEnabled
         {
@@ -139,6 +142,8 @@ namespace CardboardXR.Hands
             settingsRequests = 0;
             RotarySteps = 0f;
             GyroDeltaRad = Vector2.zero;
+            VirtualHoldDowns = 0;
+            VirtualHoldUps = 0;
 #if UNITY_ANDROID && !UNITY_EDITOR
             if (s_Failed || !EnsureStarted())
                 return;
@@ -163,6 +168,9 @@ namespace CardboardXR.Hands
                 var rotaryRaw = s_Bridge.CallStatic<int>("pollRotary");
                 var gyroYawMicro = s_Bridge.CallStatic<int>("pollGyroYaw");
                 var gyroPitchMicro = s_Bridge.CallStatic<int>("pollGyroPitch");
+                var holdDowns = s_Bridge.CallStatic<int>("pollHoldDowns");
+                var holdUps = s_Bridge.CallStatic<int>("pollHoldUps");
+                var heldNow = connected && s_Bridge.CallStatic<bool>("isVirtualHeld");
                 if (fresh)
                 {
                     pinches = (int)((pinchCount - s_Pinches) & k_CountMask);
@@ -170,6 +178,17 @@ namespace CardboardXR.Hands
                     RotarySteps = rotaryRaw / 100f;
                     var pitchSign = InvertPitchY ? -1f : 1f;
                     GyroDeltaRad = new Vector2(gyroYawMicro * 1e-6f, gyroPitchMicro * 1e-6f * pitchSign);
+                    VirtualHoldDowns = holdDowns;
+                    VirtualHoldUps = holdUps;
+                    if (!connected && IsVirtualHeld && VirtualHoldUps == 0)
+                        VirtualHoldUps = 1;
+                    IsVirtualHeld = heldNow;
+                }
+                else
+                {
+                    if (IsVirtualHeld)
+                        VirtualHoldUps = 1;
+                    IsVirtualHeld = false;
                 }
                 s_Pinches = pinchCount;
                 s_Settings = settingsCount;

@@ -226,18 +226,32 @@ namespace CardboardXR.Stereo.Tests
             Assert.AreEqual(initialCount + 1, EnvironmentLibraryStore.Count);
             Assert.IsTrue(EnvironmentLibraryStore.Contains("canary_wharf"));
 
-            // Procedural cinema remains last
+            // Procedural cinema and built-in environments can now be removed and restored via BuiltInCatalog.
             var last = EnvironmentLibraryStore.Get(EnvironmentLibraryStore.Count - 1);
             Assert.IsTrue(last.IsProceduralCinema);
-            Assert.IsFalse(EnvironmentLibraryStore.Remove(EnvironmentLibraryStore.ProceduralCinemaId, deleteCachedFiles: false));
 
             var serialized = EnvironmentLibraryStore.Serialize(EnvironmentLibraryStore.Entries);
             var parsed = EnvironmentLibraryStore.Deserialize(serialized);
             Assert.AreEqual(EnvironmentLibraryStore.Count - 1, parsed.Count);
             Assert.IsTrue(parsed.Exists(e => e.Id == "canary_wharf" && e.Title == "Canary Wharf"));
 
+            Assert.IsTrue(EnvironmentLibraryStore.Remove(EnvironmentLibraryStore.ProceduralCinemaId, deleteCachedFiles: false));
+            Assert.IsFalse(EnvironmentLibraryStore.Contains(EnvironmentLibraryStore.ProceduralCinemaId));
+            Assert.IsTrue(EnvironmentLibraryStore.BuiltInCatalog.Count >= 9);
+            Assert.IsTrue(EnvironmentLibraryStore.RestoreBuiltIn(EnvironmentLibraryStore.ProceduralCinemaId));
+            Assert.IsTrue(EnvironmentLibraryStore.Contains(EnvironmentLibraryStore.ProceduralCinemaId));
+
+            var reorderedIds = new[]
+            {
+                EnvironmentLibraryStore.ProceduralCinemaId,
+                "canary_wharf",
+            };
+            Assert.IsTrue(EnvironmentLibraryStore.ReorderByIds(reorderedIds));
+            Assert.AreEqual(EnvironmentLibraryStore.ProceduralCinemaId, EnvironmentLibraryStore.Get(0).Id);
+
             Assert.IsTrue(EnvironmentLibraryStore.Remove("canary_wharf", deleteCachedFiles: false));
             Assert.AreEqual(initialCount, EnvironmentLibraryStore.Count);
+            EnvironmentLibraryStore.ResetToDefaults();
         }
 
         [Test]

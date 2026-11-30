@@ -104,6 +104,16 @@ namespace CardboardXR.Demos.Quadri
             CleanupAllResources();
         }
 
+        void OnEnable()
+        {
+            SettingsPanelHub.ClearSpaceContentRequested += ClearAllPlacedFrames;
+        }
+
+        void OnDisable()
+        {
+            SettingsPanelHub.ClearSpaceContentRequested -= ClearAllPlacedFrames;
+        }
+
         void OnDestroy()
         {
             CleanupAllResources();
@@ -441,7 +451,7 @@ namespace CardboardXR.Demos.Quadri
             var pages = QuadriLayout.PageCount(m_Photos.Count);
             m_Page = Mathf.Clamp(m_Page, 0, pages - 1);
             if (m_PageText != null)
-                m_PageText.text = $"Pagina {m_Page + 1} / {pages}";
+                m_PageText.text = AppLocalization.Translate($"Pagina {m_Page + 1} / {pages}");
             if (m_PrevBtn != null)
                 m_PrevBtn.Interactable = m_Page > 0;
             if (m_NextBtn != null)
@@ -458,22 +468,22 @@ namespace CardboardXR.Demos.Quadri
                 return;
             if (m_PendingFullId >= 0)
             {
-                m_SubtitleText.text = "Apertura foto…";
+                m_SubtitleText.text = AppLocalization.Translate("Apertura foto…");
                 return;
             }
             if (!m_HasPermission)
             {
-                m_SubtitleText.text = "Accesso galleria richiesto";
+                m_SubtitleText.text = AppLocalization.Translate("Accesso galleria richiesto");
                 return;
             }
             if (m_PlacedWindows.Count > 0)
             {
-                m_SubtitleText.text = m_PlacedWindows.Count == 1
+                m_SubtitleText.text = AppLocalization.Translate(m_PlacedWindows.Count == 1
                     ? "1 quadro nella stanza"
-                    : $"{m_PlacedWindows.Count} quadri nella stanza";
+                    : $"{m_PlacedWindows.Count} quadri nella stanza");
                 return;
             }
-            m_SubtitleText.text = m_Photos.Count == 1 ? "1 foto" : $"{m_Photos.Count} foto";
+            m_SubtitleText.text = AppLocalization.Translate(m_Photos.Count == 1 ? "1 foto" : $"{m_Photos.Count} foto");
         }
 
         void RefreshVisibleTiles(int startIndex)

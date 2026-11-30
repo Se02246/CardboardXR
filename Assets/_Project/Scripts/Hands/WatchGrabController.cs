@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using CardboardXR.Interaction;
 using CardboardXR.Stereo;
 using CardboardXR.UI;
@@ -7,6 +8,135 @@ using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
 namespace CardboardXR.Hands
 {
+    // Pure geometric rules for magnetic side-by-side snapping ("Effetto Calamita") between spatial windows:
+    // aligns Y height identically, matches viewing arc radius, and leaves an exact 5 cm (0.05 m) edge gap.
+    public static class WindowEdgeSnapRules
+    {
+        public const float k_SnapGapMeters = 0.05f;
+        public const float k_SnapEngageMeters = 0.14f;
+        public const float k_SnapReleaseMeters = 0.21f;
+        public const float k_SnapVerticalToleranceMeters = 0.24f;
+        public const float k_SnapDistanceToleranceMeters = 0.42f;
+        public const int k_SnapHapticMs = 8;
+
+        public readonly struct WindowBoundsInfo
+        {
+            public readonly Transform Transform;
+            public readonly Vector3 Position;
+            public readonly float HalfWidthMeters;
+            public readonly float HalfHeightMeters;
+
+            public WindowBoundsInfo(Transform transform, Vector3 position, float halfWidthMeters, float halfHeightMeters)
+            {
+                Transform = transform;
+                Position = position;
+                HalfWidthMeters = halfWidthMeters;
+                HalfHeightMeters = halfHeightMeters;
+            }
+        }
+
+        public readonly struct SnapResult
+        {
+            public readonly bool Snapped;
+            public readonly Vector3 Position;
+            public readonly Quaternion Rotation;
+            public readonly Transform Neighbor;
+            public readonly int Side;
+
+            public SnapResult(bool snapped, Vector3 position, Quaternion rotation, Transform neighbor, int side)
+            {
+                Snapped = snapped;
+                Position = position;
+                Rotation = rotation;
+                Neighbor = neighbor;
+                Side = side;
+            }
+        }
+
+        public static float ComputeWorldHalfWidth(RectTransform rt)
+        {
+            if (rt == null)
+                return 0f;
+            var w = rt.rect.width > 0.01f ? rt.rect.width : rt.sizeDelta.x;
+            return Mathf.Abs(w * 0.5f * rt.lossyScale.x);
+        }
+
+        public static float ComputeWorldHalfHeight(RectTransform rt)
+        {
+            if (rt == null)
+                return 0f;
+            var h = rt.rect.height > 0.01f ? rt.rect.height : rt.sizeDelta.y;
+            return Mathf.Abs(h * 0.5f * rt.lossyScale.y);
+        }
+
+        public static SnapResult TrySnapToNeighbor(Vector3 headPosition, Vector3 candidatePos,
+            float draggedHalfWidth, bool sphericalFacing, IReadOnlyList<WindowBoundsInfo> candidates,
+            Transform currentlySnappedNeighbor = null, int currentlySnappedSide = 0)
+        {
+            if (candidates == null || candidates.Count == 0 || draggedHalfWidth <= 0.01f)
+                return new SnapResult(false, candidatePos, Quaternion.identity, null, 0);
+
+            var candXZ = new Vector2(candidatePos.x - headPosition.x, candidatePos.z - headPosition.z);
+            var candRadius = candXZ.magnitude;
+            if (candRadius < 0.25f)
+                return new SnapResult(false, candidatePos, Quaternion.identity, null, 0);
+
+            var bestError = float.MaxValue;
+            var bestFound = false;
+            var bestPos = candidatePos;
+            Transform bestNeighbor = null;
+            var bestSide = 0;
+
+            var candYawRad = Mathf.Atan2(candXZ.x, candXZ.y);
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var other = candidates[i];
+                if (other.Transform == null || other.HalfWidthMeters <= 0.01f)
+                    continue;
+                if (Mathf.Abs(candidatePos.y - other.Position.y) > k_SnapVerticalToleranceMeters)
+                    continue;
+
+                var otherXZ = new Vector2(other.Position.x - headPosition.x, other.Position.z - headPosition.z);
+                var otherRadius = otherXZ.magnitude;
+                if (otherRadius < 0.25f || Mathf.Abs(candRadius - otherRadius) > k_SnapDistanceToleranceMeters)
+                    continue;
+
+                var otherYawRad = Mathf.Atan2(otherXZ.x, otherXZ.y);
+                var deltaYawRad = Mathf.DeltaAngle(otherYawRad * Mathf.Rad2Deg, candYawRad * Mathf.Rad2Deg) * Mathf.Deg2Rad;
+                var side = deltaYawRad >= 0f ? 1 : -1;
+
+                // Total angle between window centers along the viewing arc so edges sit cleanly 5 cm apart.
+                var idealAngleRad = Mathf.Atan(other.HalfWidthMeters / otherRadius)
+                                    + Mathf.Atan(draggedHalfWidth / otherRadius)
+                                    + (k_SnapGapMeters / otherRadius);
+                var edgeError = Mathf.Abs(Mathf.Abs(deltaYawRad) - idealAngleRad) * otherRadius;
+                var threshold = ReferenceEquals(other.Transform, currentlySnappedNeighbor) && side == currentlySnappedSide
+                    ? k_SnapReleaseMeters
+                    : k_SnapEngageMeters;
+                if (edgeError > threshold || edgeError >= bestError)
+                    continue;
+
+                var snappedYawRad = otherYawRad + side * idealAngleRad;
+                bestPos = new Vector3(
+                    headPosition.x + Mathf.Sin(snappedYawRad) * otherRadius,
+                    other.Position.y,
+                    headPosition.z + Mathf.Cos(snappedYawRad) * otherRadius);
+                bestError = edgeError;
+                bestNeighbor = other.Transform;
+                bestSide = side;
+                bestFound = true;
+            }
+
+            if (!bestFound)
+                return new SnapResult(false, candidatePos, Quaternion.identity, null, 0);
+
+            var snappedRot = sphericalFacing
+                ? M3Theme.SphericalFacingRotation(bestPos, headPosition)
+                : M3Theme.FacingRotation(bestPos, headPosition);
+            return new SnapResult(true, bestPos, snappedRot, bestNeighbor, bestSide);
+        }
+    }
+
     // Lets the user grab any floating window (BrowserWindow, Dock, Keyboard, Settings, Lobby panels)
     // or 3D object (PlacedObject / XRGrabInteractable) by double-clicking with the Pixel Watch
     // (two single pinches in 1x mode, or two consecutive double-pinches in 2x mode), move it smoothly
@@ -22,8 +152,15 @@ namespace CardboardXR.Hands
         const float k_YawGain = 1.85f;
         const float k_PitchGain = 1.85f;
         const float k_ResizeDegSensitivity = 0.026f;
-        const float k_MinDistance = 0.55f;
-        const float k_MaxDistance = 3.60f;
+        public const float k_HoldReleaseThresholdSeconds = 0.22f;
+        const float k_HoldReleaseMoveDeg = 2.0f;
+        public const float k_MinDragDistance = 0.60f;
+        public const float k_MaxDragDistance = 3.50f;
+        public const float k_DepthMinDistance = 0.55f;
+        public const float k_DepthMaxDistance = 6.00f;
+        public const float k_DepthMetersPerDeg = 0.065f;
+        const float k_MinDistance = k_MinDragDistance;
+        const float k_MaxDistance = k_MaxDragDistance;
 
         enum TargetKind
         {
@@ -71,21 +208,163 @@ namespace CardboardXR.Hands
         static float s_ResizePendingDiagDeg;
         static float s_ResizeLastHeadYaw;
         static float s_ResizeLastHeadPitch;
+        static bool s_HoldGrabMode;
+        static float s_HoldMoveAccumDeg;
+        static Transform s_DepthPanel;
+        static float s_DepthStartTime;
+        static float s_DepthStartDistance;
+        static Vector3 s_DepthStartDirection = Vector3.forward;
+        static float s_DepthStartPitchDeg;
+        static float s_DepthAccumPitchDeg;
+        static float s_DepthPendingPitchDeg;
+        static float s_DepthLastHeadPitch;
+        static Transform s_SnappedNeighbor;
+        static int s_SnappedSide;
+        static readonly List<WindowEdgeSnapRules.WindowBoundsInfo> s_SnapCandidates = new();
 
         public static bool IsGrabbing => s_Held.Kind != TargetKind.None;
         public static bool IsResizing => s_ResizePanel != null;
-        public static bool IsBusy => IsGrabbing || IsResizing;
+        public static bool IsAdjustingDepth => s_DepthPanel != null;
+        public static bool IsBusy => IsGrabbing || IsResizing || IsAdjustingDepth;
+        public static bool IsHoldMode => s_HoldGrabMode;
 
         public static bool IsHolding(Transform panel) =>
             s_Held.Kind == TargetKind.Canvas && ReferenceEquals(s_Held.Transform, panel);
 
+        public static Transform HeldCanvas => s_Held.Kind == TargetKind.Canvas ? s_Held.Transform : null;
+
         public static bool IsResizingPanel(Transform panel) =>
             s_ResizePanel != null && ReferenceEquals(s_ResizePanel, panel);
+
+        public static bool IsAdjustingDepthPanel(Transform panel) =>
+            s_DepthPanel != null && ReferenceEquals(s_DepthPanel, panel);
 
         public static bool IsHoldingSettingsPanel => s_Held.Kind == TargetKind.SettingsPanel;
 
         public static bool UseWatchGyroForWindows(bool watchConnected, bool gyroWindowControlEnabled) =>
             watchConnected && gyroWindowControlEnabled;
+
+        public static float ClampDragDistance(float distanceMeters) =>
+            Mathf.Clamp(distanceMeters, k_MinDragDistance, k_MaxDragDistance);
+
+        static bool TryGetControllerGyroDelta(out Vector2 gyroRad)
+        {
+            if (ExternalControllerInput.IsJoyConConnected &&
+                ExternalControllerInput.JoyConCursorEnabled &&
+                ExternalControllerInput.HasJoyConImu)
+            {
+                gyroRad = ExternalControllerInput.JoyConGyroDeltaRad;
+                return true;
+            }
+            if (UseWatchGyroForWindows(WatchLink.IsConnected, WatchLink.GyroWindowControlEnabled))
+            {
+                gyroRad = WatchLink.GyroDeltaRad;
+                return true;
+            }
+            gyroRad = Vector2.zero;
+            return false;
+        }
+
+        // Hold-to-drag entry point: starts grabbing immediately and drops on release if held/moved.
+        public static void BeginHoldGrabPanel(Transform panel, Transform head, bool isSettingsPanel = false)
+        {
+            if (IsBusy)
+                Release();
+            if (head == null)
+                return;
+            var target = isSettingsPanel
+                ? new Grabbable { Kind = TargetKind.SettingsPanel }
+                : new Grabbable { Kind = TargetKind.Canvas, Transform = panel };
+            if (!target.IsValid)
+                return;
+            s_LastClickTarget = default;
+            s_LastClickTime = float.NegativeInfinity;
+            StartGrab(target, head);
+            s_HoldGrabMode = true;
+            s_HoldMoveAccumDeg = 0f;
+        }
+
+        public static void BeginHoldResizePanel(Transform panel, Transform head, Ray? pointerRay = null)
+        {
+            if (IsBusy)
+                Release();
+            ToggleResizePanel(panel, head, pointerRay);
+            if (IsResizing)
+            {
+                s_HoldGrabMode = true;
+                s_HoldMoveAccumDeg = 0f;
+            }
+        }
+
+        public static void BeginHoldDepthPanel(Transform panel, Transform head, Ray? pointerRay = null)
+        {
+            if (IsBusy)
+                Release();
+            ToggleDepthPanel(panel, head, pointerRay);
+            if (IsAdjustingDepth)
+            {
+                s_HoldGrabMode = true;
+                s_HoldMoveAccumDeg = 0f;
+            }
+        }
+
+        public static void ToggleDepthPanel(Transform panel, Transform head, Ray? pointerRay = null)
+        {
+            if (IsAdjustingDepth)
+            {
+                Release();
+                return;
+            }
+            if (IsBusy)
+                Release();
+            if (panel == null || head == null || !panel.gameObject.activeInHierarchy)
+                return;
+
+            var isCinema = panel is RectTransform rt && CinemaModeController.IsCinemaPanel(rt);
+            if (!isCinema)
+                SpatialWindowAnchor.Suspend(panel);
+
+            s_LastClickTarget = default;
+            s_LastClickTime = float.NegativeInfinity;
+            s_DepthPanel = panel;
+            s_DepthStartTime = Time.unscaledTime;
+
+            var offset = panel.position - head.position;
+            s_DepthStartDistance = Mathf.Clamp(offset.magnitude, k_DepthMinDistance, k_DepthMaxDistance);
+            s_DepthStartDirection = offset.sqrMagnitude > 1e-6f ? offset.normalized : head.forward.normalized;
+
+            var ray = pointerRay ?? new Ray(head.position, head.forward);
+            var rayDir = ray.direction.sqrMagnitude > 1e-6f ? ray.direction.normalized : Vector3.forward;
+            s_DepthStartPitchDeg = Mathf.Asin(Mathf.Clamp(rayDir.y, -0.95f, 0.95f)) * Mathf.Rad2Deg;
+            s_DepthLastHeadPitch = s_DepthStartPitchDeg;
+            s_DepthAccumPitchDeg = 0f;
+            s_DepthPendingPitchDeg = 0f;
+
+            WatchLink.SetGrabbing(WatchLink.GyroWindowControlEnabled);
+            Debug.Log($"[WatchGrab] Depth adjust started for {panel.name} at {s_DepthStartDistance:F2} m");
+        }
+
+        public static float ComputeAdjustedDepth(float startDistance, float pitchDeltaDeg,
+            float minDistance = k_DepthMinDistance, float maxDistance = k_DepthMaxDistance) =>
+            Mathf.Clamp(startDistance + pitchDeltaDeg * k_DepthMetersPerDeg, minDistance, maxDistance);
+
+        // Releases a hold-initiated grab/resize if held past threshold or moved noticeably; a quick tap
+        // leaves the window grabbed in 1-click toggle mode so tapping again places it.
+        public static bool EndHoldIfActive(float heldSeconds)
+        {
+            if (!s_HoldGrabMode || !IsBusy)
+            {
+                s_HoldGrabMode = false;
+                return false;
+            }
+            s_HoldGrabMode = false;
+            if (heldSeconds >= k_HoldReleaseThresholdSeconds || s_HoldMoveAccumDeg >= k_HoldReleaseMoveDeg)
+            {
+                Release();
+                return true;
+            }
+            return false;
+        }
 
         // One-click grab/release from a floating window's Move pill: 1st click grabs, next click anywhere releases.
         public static void ToggleGrabPanel(Transform panel, Transform head, bool isSettingsPanel = false)
@@ -169,6 +448,16 @@ namespace CardboardXR.Hands
         // Consumes a single pinch or screen tap to finish dragging/resizing the held window cleanly.
         public static bool TryConsumeRelease()
         {
+            if (IsAdjustingDepth)
+            {
+                if (Time.unscaledTime - s_DepthStartTime >= k_ResizeReleaseGuardSeconds)
+                {
+                    Release();
+                    s_LastClickTime = float.NegativeInfinity;
+                    s_LastClickTarget = default;
+                }
+                return true;
+            }
             if (IsResizing)
             {
                 if (Time.unscaledTime - s_ResizeStartTime >= k_ResizeReleaseGuardSeconds)
@@ -234,6 +523,11 @@ namespace CardboardXR.Hands
         // Called once a frame from PinchInput to move the held window/object or resize the dragged corner.
         public static void Update(GazePointer gaze)
         {
+            if (IsAdjustingDepth)
+            {
+                UpdateDepth(gaze);
+                return;
+            }
             if (IsResizing)
             {
                 UpdateResize(gaze);
@@ -255,9 +549,8 @@ namespace CardboardXR.Hands
 
             float dYaw;
             float dPitch;
-            if (UseWatchGyroForWindows(WatchLink.IsConnected, WatchLink.GyroWindowControlEnabled))
+            if (TryGetControllerGyroDelta(out var gyro))
             {
-                var gyro = WatchLink.GyroDeltaRad;
                 s_PendingYawDeg += gyro.x * Mathf.Rad2Deg * k_YawGain;
                 s_PendingPitchDeg += gyro.y * Mathf.Rad2Deg * k_PitchGain;
                 var alpha = 1f - Mathf.Exp(-Time.unscaledDeltaTime * 24f);
@@ -273,6 +566,8 @@ namespace CardboardXR.Hands
                 dYaw = Mathf.DeltaAngle(s_LastHeadYaw, headYaw);
                 dPitch = headPitch - s_LastHeadPitch;
             }
+            if (s_HoldGrabMode)
+                s_HoldMoveAccumDeg += Mathf.Abs(dYaw) + Mathf.Abs(dPitch);
 
             s_LastHeadYaw = headYaw;
             s_LastHeadPitch = headPitch;
@@ -304,11 +599,12 @@ namespace CardboardXR.Hands
             s_ResizeLastHeadYaw = headYaw;
             s_ResizeLastHeadPitch = headPitch;
 
-            if (UseWatchGyroForWindows(WatchLink.IsConnected, WatchLink.GyroWindowControlEnabled))
+            if (TryGetControllerGyroDelta(out var gyro))
             {
-                var gyro = WatchLink.GyroDeltaRad;
                 var dYaw = gyro.x * Mathf.Rad2Deg * k_YawGain;
                 var dPitch = gyro.y * Mathf.Rad2Deg * k_PitchGain;
+                if (s_HoldGrabMode)
+                    s_HoldMoveAccumDeg += Mathf.Abs(dYaw) + Mathf.Abs(dPitch);
                 s_ResizePendingDiagDeg += (dYaw - dPitch) * 0.70710678f;
                 var alpha = 1f - Mathf.Exp(-Time.unscaledDeltaTime * 24f);
                 var step = s_ResizePendingDiagDeg * alpha;
@@ -318,6 +614,8 @@ namespace CardboardXR.Hands
                 SpatialWindowAnchor.SetUniformScale(s_ResizePanel, s_ResizeStartScale * factor);
                 return;
             }
+            if (s_HoldGrabMode)
+                s_HoldMoveAccumDeg += Mathf.Abs(dHeadYaw) + Mathf.Abs(dHeadPitch);
 
             var ray = gaze.PointerRay;
             var plane = new Plane(s_ResizePanel.forward, s_ResizePanel.position);
@@ -339,6 +637,53 @@ namespace CardboardXR.Hands
             }
         }
 
+        static void UpdateDepth(GazePointer gaze)
+        {
+            if (s_DepthPanel == null || !s_DepthPanel.gameObject.activeInHierarchy || gaze == null)
+            {
+                Release();
+                return;
+            }
+
+            float newDist;
+            if (TryGetControllerGyroDelta(out var gyro))
+            {
+                var dPitch = gyro.y * Mathf.Rad2Deg * k_PitchGain;
+                if (s_HoldGrabMode)
+                    s_HoldMoveAccumDeg += Mathf.Abs(dPitch);
+                s_DepthPendingPitchDeg += dPitch;
+                var alpha = 1f - Mathf.Exp(-Time.unscaledDeltaTime * 24f);
+                var step = s_DepthPendingPitchDeg * alpha;
+                s_DepthPendingPitchDeg -= step;
+                s_DepthAccumPitchDeg += step;
+                newDist = ComputeAdjustedDepth(s_DepthStartDistance, s_DepthAccumPitchDeg);
+            }
+            else
+            {
+                var rayDir = gaze.PointerRay.direction;
+                var normDir = rayDir.sqrMagnitude > 1e-6f ? rayDir.normalized : Vector3.forward;
+                var curPitch = Mathf.Asin(Mathf.Clamp(normDir.y, -0.95f, 0.95f)) * Mathf.Rad2Deg;
+                if (s_HoldGrabMode)
+                    s_HoldMoveAccumDeg += Mathf.Abs(curPitch - s_DepthLastHeadPitch);
+                s_DepthLastHeadPitch = curPitch;
+                newDist = ComputeAdjustedDepth(s_DepthStartDistance, curPitch - s_DepthStartPitchDeg);
+            }
+
+            if (s_DepthPanel is RectTransform rt && CinemaModeController.IsCinemaPanel(rt))
+            {
+                CinemaModeController.SetActiveDistance(newDist);
+            }
+            else
+            {
+                var head = gaze.transform;
+                var pos = head.position + s_DepthStartDirection * newDist;
+                var rot = SpatialWindowAnchor.IsFloating(s_DepthPanel)
+                    ? M3Theme.SphericalFacingRotation(pos, head.position)
+                    : M3Theme.FacingRotation(pos, head.position);
+                s_DepthPanel.SetPositionAndRotation(pos, rot);
+            }
+        }
+
         // Lets the watch crown push/pull ONLY the currently grabbed object closer or farther (never resizes).
         public static bool TryHandleRotary(float rotarySteps, Transform head)
         {
@@ -356,6 +701,22 @@ namespace CardboardXR.Hands
 
         public static void Release()
         {
+            s_HoldGrabMode = false;
+            s_HoldMoveAccumDeg = 0f;
+            s_SnappedNeighbor = null;
+            s_SnappedSide = 0;
+            if (IsAdjustingDepth)
+            {
+                var panel = s_DepthPanel;
+                s_DepthPanel = null;
+                s_DepthPendingPitchDeg = 0f;
+                s_DepthAccumPitchDeg = 0f;
+                s_LastReleaseTime = Time.unscaledTime;
+                WatchLink.SetGrabbing(false);
+                var isCinema = panel is RectTransform rt && CinemaModeController.IsCinemaPanel(rt);
+                if (panel != null && !isCinema)
+                    SpatialWindowAnchor.PinAtCurrentPose(panel);
+            }
             if (IsResizing)
             {
                 var panel = s_ResizePanel;
@@ -402,6 +763,8 @@ namespace CardboardXR.Hands
         static void StartGrab(Grabbable target, Transform head)
         {
             s_Held = target;
+            s_SnappedNeighbor = null;
+            s_SnappedSide = 0;
             s_GrabStartTime = Time.unscaledTime;
             s_LastHeadPosition = head.position;
             s_PendingYawDeg = 0f;
@@ -425,7 +788,7 @@ namespace CardboardXR.Hands
                     SpatialWindowAnchor.Suspend(target.Transform);
 
                 var offset = target.Transform.position - head.position;
-                s_Distance = Mathf.Clamp(offset.magnitude, k_MinDistance, k_MaxDistance);
+                s_Distance = ClampDragDistance(offset.magnitude);
                 var dir = offset.sqrMagnitude > 1e-4f ? offset.normalized : head.forward;
                 s_YawDeg = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
                 s_PitchDeg = Mathf.Asin(Mathf.Clamp(dir.y, -0.99f, 0.99f)) * Mathf.Rad2Deg;
@@ -470,14 +833,39 @@ namespace CardboardXR.Hands
 
             s_YawDeg += dYawDeg;
             s_PitchDeg = Mathf.Clamp(s_PitchDeg + dPitchDeg, -60f, 65f);
-            s_Distance = Mathf.Clamp(s_Distance + dDistMeters, k_MinDistance, k_MaxDistance);
+            s_Distance = ClampDragDistance(s_Distance + dDistMeters);
 
             if (s_Held.Kind == TargetKind.Canvas)
             {
                 // Floating windows sit on a sphere facing your eyes straight-on; anchored windows stay upright (0 deg roll).
-                var pose = ComputeDraggedPose(headPosition, s_YawDeg, s_PitchDeg, s_Distance,
-                    SpatialWindowAnchor.IsFloating(s_Held.Transform));
-                s_Held.Transform.SetPositionAndRotation(pose.position, pose.rotation);
+                var spherical = SpatialWindowAnchor.IsFloating(s_Held.Transform);
+                var pose = ComputeDraggedPose(headPosition, s_YawDeg, s_PitchDeg, s_Distance, spherical);
+                var finalPos = pose.position;
+                var finalRot = pose.rotation;
+
+                if (s_Held.Transform is RectTransform draggedRt)
+                {
+                    var draggedHalfW = WindowEdgeSnapRules.ComputeWorldHalfWidth(draggedRt);
+                    CollectSnapCandidates(s_Held.Transform);
+                    var snap = WindowEdgeSnapRules.TrySnapToNeighbor(headPosition, finalPos, draggedHalfW,
+                        spherical, s_SnapCandidates, s_SnappedNeighbor, s_SnappedSide);
+                    if (snap.Snapped)
+                    {
+                        if (!ReferenceEquals(snap.Neighbor, s_SnappedNeighbor) || snap.Side != s_SnappedSide)
+                            HapticFeedback.Pulse(WindowEdgeSnapRules.k_SnapHapticMs);
+                        s_SnappedNeighbor = snap.Neighbor;
+                        s_SnappedSide = snap.Side;
+                        finalPos = snap.Position;
+                        finalRot = snap.Rotation;
+                    }
+                    else
+                    {
+                        s_SnappedNeighbor = null;
+                        s_SnappedSide = 0;
+                    }
+                }
+
+                s_Held.Transform.SetPositionAndRotation(finalPos, finalRot);
             }
             else if (s_Held.Kind == TargetKind.WorldObject)
             {
@@ -485,6 +873,28 @@ namespace CardboardXR.Hands
                 s_Held.Transform.position = headPosition + dir * s_Distance;
                 if (Mathf.Abs(dYawDeg) > 1e-4f)
                     s_Held.Transform.Rotate(Vector3.up, dYawDeg, Space.World);
+            }
+        }
+
+        static void CollectSnapCandidates(Transform exclude)
+        {
+            s_SnapCandidates.Clear();
+            var handles = FloatingWindowHandle.All;
+            for (var i = 0; i < handles.Count; i++)
+            {
+                var h = handles[i];
+                if (h == null || h.IsSettingsPanel)
+                    continue;
+                var panel = h.Panel;
+                if (panel == null || ReferenceEquals(panel, exclude) || !panel.gameObject.activeInHierarchy)
+                    continue;
+                if (SpatialWindowAnchor.IsStowed(panel))
+                    continue;
+                s_SnapCandidates.Add(new WindowEdgeSnapRules.WindowBoundsInfo(
+                    panel,
+                    panel.position,
+                    WindowEdgeSnapRules.ComputeWorldHalfWidth(panel),
+                    WindowEdgeSnapRules.ComputeWorldHalfHeight(panel)));
             }
         }
 

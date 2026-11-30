@@ -18,6 +18,7 @@ namespace CardboardXR.Stereo
         const int k_DefaultPercent = 90;
         const string k_SavedKey = "UsersBrightness";
 
+        static ScreenBrightness s_Instance;
         float m_Level;
         float m_UsersLevel = -1f;
 
@@ -31,7 +32,35 @@ namespace CardboardXR.Stereo
                 return;
             var holder = new GameObject("Screen Brightness");
             DontDestroyOnLoad(holder);
-            holder.AddComponent<ScreenBrightness>().m_Level = Mathf.Clamp01(percent / 100f);
+            var sb = holder.AddComponent<ScreenBrightness>();
+            s_Instance = sb;
+            sb.m_Level = Mathf.Clamp01(percent / 100f);
+        }
+
+        public static void SetUserOverride(float level01)
+        {
+            var clamped = Mathf.Clamp(level01, 0.02f, 1f);
+            if (s_Instance != null)
+            {
+                s_Instance.m_Level = clamped;
+                s_Instance.ApplyBrightness(clamped);
+            }
+            else if (Application.isMobilePlatform)
+            {
+                Screen.brightness = clamped;
+            }
+        }
+
+        void Awake()
+        {
+            if (s_Instance == null)
+                s_Instance = this;
+        }
+
+        void OnDestroy()
+        {
+            if (s_Instance == this)
+                s_Instance = null;
         }
 
         void Start()
@@ -39,6 +68,8 @@ namespace CardboardXR.Stereo
             if (m_UsersLevel < 0f)
                 Brighten();
         }
+
+        void ApplyBrightness(float level01) => Screen.brightness = level01;
 
         // iOS also reports an unpause at launch, so only a return from the background brightens again.
         void OnApplicationPause(bool paused)

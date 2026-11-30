@@ -24,6 +24,7 @@ namespace CardboardXR.Hands
         const int k_JointCircleCount = 22;
         const int k_CircleSegs = 10;
         const int k_PinchSegs = 16;
+        const float k_SnapJumpMeters = 0.30f;
 
         const int k_VertsPerLayer = k_PalmTriCount * 3 + k_BoneCount * 4 + k_JointCircleCount * (1 + k_CircleSegs); // 364
         const int k_IndicesPerLayer = k_PalmTriCount * 3 + k_BoneCount * 6 + k_JointCircleCount * k_CircleSegs * 3; // 834
@@ -81,6 +82,7 @@ namespace CardboardXR.Hands
 
         readonly Vector3[] m_WorldJoints = new Vector3[HandGeometry.JointCount];
         readonly Vector3[] m_DisplayWorldJoints = new Vector3[HandGeometry.JointCount];
+        readonly Vector3[] m_HeadLocalRays = new Vector3[HandGeometry.JointCount];
         readonly Vector2[] m_Predicted2D = new Vector2[HandGeometry.JointCount];
         readonly Vector2[] m_Local2D = new Vector2[22];
         readonly float[] m_Radii22 = new float[22];
@@ -88,9 +90,31 @@ namespace CardboardXR.Hands
         readonly Vector2[] m_Uvs = new Vector2[ContourVertexCount];
         bool m_Shown;
         bool m_HasDisplayJoints;
+        bool m_UsingThreeDofSensor;
+        bool m_LastPinching;
+        float m_LastPinchClose;
         float m_SmoothedPalmScale;
         Vector2 m_SmoothedWristDir = Vector2.down;
         bool m_HasSmoothedContour;
+
+        void OnEnable()
+        {
+            Application.onBeforeRender += SyncBeforeRender;
+        }
+
+        void OnDisable()
+        {
+            Application.onBeforeRender -= SyncBeforeRender;
+        }
+
+        void OnApplicationPause(bool paused)
+        {
+            m_HasDisplayJoints = false;
+            m_HasSmoothedContour = false;
+            m_Shown = false;
+            if (m_Renderer != null)
+                m_Renderer.enabled = false;
+        }
 
         void Start()
         {
@@ -180,12 +204,19 @@ namespace CardboardXR.Hands
                 return;
             }
 
+            m_LastPinching = pinching;
+            m_LastPinchClose = pinchClose;
+
             var dt = Time.unscaledDeltaTime;
-            if (!m_HasDisplayJoints)
+            var snapJump = m_HasDisplayJoints &&
+                           Vector3.Distance(m_DisplayWorldJoints[0], m_WorldJoints[0]) > k_SnapJumpMeters;
+            if (!m_HasDisplayJoints || snapJump)
             {
                 for (var i = 0; i < HandGeometry.JointCount; i++)
                     m_DisplayWorldJoints[i] = m_WorldJoints[i];
                 m_HasDisplayJoints = true;
+                if (snapJump)
+                    m_HasSmoothedContour = false;
             }
             else
             {
@@ -193,6 +224,22 @@ namespace CardboardXR.Hands
                     m_DisplayWorldJoints[i] = SmoothDisplayPoint(m_DisplayWorldJoints[i], m_WorldJoints[i], dt);
             }
 
+            UpdateContourTransformAndMesh(dt, pinching, pinchClose);
+        }
+
+        [BeforeRenderOrder(110)]
+        void SyncBeforeRender()
+        {
+            if (!m_Shown || !m_UsingThreeDofSensor || m_Fusion == null || m_MeshTransform == null || m_ContourMesh == null)
+                return;
+            var head = m_Fusion.transform;
+            for (var i = 0; i < HandGeometry.JointCount; i++)
+                m_DisplayWorldJoints[i] = head.position + head.rotation * m_HeadLocalRays[i];
+            UpdateContourTransformAndMesh(0f, m_LastPinching, m_LastPinchClose);
+        }
+
+        void UpdateContourTransformAndMesh(float dt, bool pinching, float pinchClose)
+        {
             var eyeTransform = m_Fusion != null ? m_Fusion.transform : (Camera.main != null ? Camera.main.transform : null);
             var eyePos = eyeTransform != null ? eyeTransform.position : Vector3.zero;
             var eyeUp = eyeTransform != null ? eyeTransform.up : Vector3.up;
@@ -245,7 +292,7 @@ namespace CardboardXR.Hands
                 m_SmoothedWristDir = rawWristDir;
                 m_HasSmoothedContour = true;
             }
-            else
+            else if (dt > 0f)
             {
                 m_SmoothedPalmScale = Mathf.Lerp(m_SmoothedPalmScale, rawPalmScale, 1f - Mathf.Exp(-30f * dt));
                 m_SmoothedWristDir = Vector2.Lerp(m_SmoothedWristDir, rawWristDir, 1f - Mathf.Exp(-35f * dt));
@@ -510,6 +557,7 @@ namespace CardboardXR.Hands
 
             if (m_Tracker != null && m_Tracker.isActiveAndEnabled && m_Tracker.IsTracking)
             {
+                m_UsingThreeDofSensor = false;
                 var joints = m_Tracker.Joints;
                 for (var i = 0; i < HandGeometry.JointCount; i++)
                     m_WorldJoints[i] = joints[i];
@@ -524,6 +572,7 @@ namespace CardboardXR.Hands
                 if (imgSize.x <= 1f || imgSize.y <= 1f || !m_Sensor.FillPredictedImageLandmarks(m_Predicted2D))
                     return false;
 
+                m_UsingThreeDofSensor = true;
                 var head = m_Fusion.transform;
                 var dist = Mathf.Clamp(m_Sensor.EstimatedHandDistance, 0.24f, 0.78f);
                 var hFov = m_Sensor.HorizontalFovDeg;
@@ -532,13 +581,15 @@ namespace CardboardXR.Hands
                 {
                     var frac = new Vector2(m_Predicted2D[i].x / imgSize.x, m_Predicted2D[i].y / imgSize.y);
                     var ray = PalmGesture.Ray(frac, hFov, vFov);
-                    m_WorldJoints[i] = head.position + head.rotation * ray * dist;
+                    m_HeadLocalRays[i] = ray * dist;
+                    m_WorldJoints[i] = head.position + head.rotation * m_HeadLocalRays[i];
                 }
                 pinching = m_Sensor.IsPinched || VisualPinchScroller.IsPinchHeld;
                 pinchClose = Mathf.InverseLerp(1.0f, PinchSensor.k_CloseRatio, m_Sensor.CurrentPinchMetric);
                 return true;
             }
 
+            m_UsingThreeDofSensor = false;
             return false;
         }
     }

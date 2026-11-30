@@ -495,7 +495,7 @@ namespace CardboardXR.Demos.Oggetti
             }
             else if (m_AuthStatusText != null)
             {
-                m_AuthStatusText.text = "Apri Web Cinema e visita sketchfab.com/settings/password per copiare il token.";
+                m_AuthStatusText.text = "Apri Chrome (App Telefono) e visita sketchfab.com/settings/password per copiare il token.";
                 m_AuthStatusText.color = M3Theme.GlassAccent;
             }
         }
@@ -726,11 +726,11 @@ namespace CardboardXR.Demos.Oggetti
                 m_EmptyText.gameObject.SetActive(showEmpty);
                 if (showEmpty)
                 {
-                    m_EmptyText.text = m_Host.IsSearching
+                    m_EmptyText.text = AppLocalization.Translate(m_Host.IsSearching
                         ? "Ricerca modelli 3D su Sketchfab…"
                         : (!string.IsNullOrWhiteSpace(m_SearchQuery)
                             ? $"Nessun modello Sketchfab trovato per \"{m_SearchQuery}\""
-                            : "Nessun modello disponibile.");
+                            : "Nessun modello disponibile."));
                 }
             }
 
@@ -739,7 +739,7 @@ namespace CardboardXR.Demos.Oggetti
                 return;
 
             if (m_PageText != null)
-                m_PageText.text = $"Pagina {m_PageNumber}";
+                m_PageText.text = AppLocalization.Translate($"Pagina {m_PageNumber}");
             if (m_PrevBtn != null)
                 m_PrevBtn.Interactable = m_CursorHistory.Count > 0 && !m_Host.IsSearching;
             if (m_NextBtn != null)
@@ -759,7 +759,7 @@ namespace CardboardXR.Demos.Oggetti
 
             if (m_Host.IsVerifyingToken)
             {
-                m_AuthStatusText.text = "Verifica token Sketchfab in corso…";
+                m_AuthStatusText.text = AppLocalization.Translate("Verifica token Sketchfab in corso…");
                 m_AuthStatusText.color = M3Theme.GlassAccent;
             }
             else if (!string.IsNullOrEmpty(m_Host.AuthError))
@@ -770,12 +770,12 @@ namespace CardboardXR.Demos.Oggetti
             else if (m_Host.HasToken)
             {
                 var who = string.IsNullOrEmpty(m_Host.ConnectedUsername) ? "utente" : $"@{m_Host.ConnectedUsername}";
-                m_AuthStatusText.text = $"Connesso come {who} • Pronto per il download";
+                m_AuthStatusText.text = AppLocalization.Translate($"Connesso come {who} • Pronto per il download");
                 m_AuthStatusText.color = new Color(0.36f, 0.90f, 0.60f, 1f);
             }
             else
             {
-                m_AuthStatusText.text = "Stato: Non connesso";
+                m_AuthStatusText.text = AppLocalization.Translate("Stato: Non connesso");
                 m_AuthStatusText.color = M3Theme.OnSurface;
             }
         }
@@ -882,7 +882,7 @@ namespace CardboardXR.Demos.Oggetti
             if (!string.IsNullOrEmpty(m_Host.DownloadingAssetId))
             {
                 var pct = Mathf.RoundToInt(Mathf.Clamp01(m_Host.DownloadProgress) * 100f);
-                m_SubtitleText.text = $"Download… {pct}%";
+                m_SubtitleText.text = AppLocalization.Translate($"Download… {pct}%");
                 return;
             }
             if (!string.IsNullOrEmpty(m_Host.StatusMessage))
@@ -892,12 +892,12 @@ namespace CardboardXR.Demos.Oggetti
             }
             if (m_Host.PlacedCount > 0)
             {
-                m_SubtitleText.text = m_Host.PlacedCount == 1
+                m_SubtitleText.text = AppLocalization.Translate(m_Host.PlacedCount == 1
                     ? "1 oggetto fissato"
-                    : $"{m_Host.PlacedCount} oggetti fissati";
+                    : $"{m_Host.PlacedCount} oggetti fissati");
                 return;
             }
-            m_SubtitleText.text = $"{m_Host.CurrentResults.Count} modelli Sketchfab";
+            m_SubtitleText.text = AppLocalization.Translate($"{m_Host.CurrentResults.Count} modelli Sketchfab");
         }
 
         sealed class OggettiScrollTarget : MonoBehaviour, IWatchScrollable

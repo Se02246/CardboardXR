@@ -11,6 +11,7 @@ Shader "CardboardXR/VisionGlass"
         _Color ("Tint", Color) = (1, 1, 1, 1)
         _RimColor ("Specular Rim Color", Color) = (1, 1, 1, 1)
         _RimWidth ("Specular Rim Width (dp)", Float) = 1.55
+        _FocusDim ("Modal Focus Dim", Range(0, 1)) = 0.0
 
         _StencilComp ("Stencil Comparison", Float) = 8
         _Stencil ("Stencil ID", Float) = 0
@@ -60,12 +61,17 @@ Shader "CardboardXR/VisionGlass"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
 
+            TEXTURE2D(_GlassReflectionTex);
+            SAMPLER(sampler_GlassReflectionTex);
+            float4 _GlassGyroOffset;
+            float _GlassReflectionDisabled;
             int _UIVertexColorAlwaysGammaSpace;
 
             CBUFFER_START(UnityPerMaterial)
                 half4 _Color;
                 half4 _RimColor;
                 float _RimWidth;
+                float _FocusDim;
             CBUFFER_END
 
             struct Attributes
@@ -114,7 +120,7 @@ Shader "CardboardXR/VisionGlass"
                 float2 rectSize = max(input.normAndSize.zw, float2(1.0, 1.0));
                 float radiusDp = input.glassParams.x;
                 float rimStrength = input.glassParams.y;
-                float sheenStrength = input.glassParams.z;
+                float sheenStrength = input.glassParams.z * saturate(1.0 - _GlassReflectionDisabled);
                 int mode = (int)round(input.glassParams.w);
 
                 float2 p = (normUV - 0.5) * rectSize;
@@ -187,12 +193,15 @@ Shader "CardboardXR/VisionGlass"
                 }
                 else if (mode == 2)
                 {
-                    // Mode 2: Glossy luminous glass / app medallion.
+                    // Mode 2: Glossy luminous glass / app medallion with subtle gyro-driven 2D reflection.
                     float vertSheen = lerp(-0.04, 0.10, normUV.y);
                     float crescent = smoothstep(0.42, 0.98, normUV.y) * (1.0 - abs(normUV.x - 0.5) * 0.75) * 0.14;
                     float radialSoft = saturate(1.0 - length(normUV - 0.5) * 0.75) * 0.04;
+                    float2 reflUv = normUV * 0.85 + _GlassGyroOffset.xy;
+                    half glint = SAMPLE_TEXTURE2D(_GlassReflectionTex, sampler_GlassReflectionTex, reflUv).r;
                     outRgb = saturate(baseRgb * (half)(1.0 + vertSheen * sheenStrength) +
-                        _RimColor.rgb * (half)((crescent + radialSoft) * sheenStrength));
+                        _RimColor.rgb * (half)(((crescent + radialSoft) * sheenStrength) +
+                            (float)glint * sheenStrength * 0.11 * saturate((float)baseA * 1.8)));
 
                     float rimW = max(_RimWidth * 1.12, 1.35);
                     float rimMask = smoothstep(-rimW - aa * 0.5, -rimW + aa * 0.5, sd);
@@ -204,20 +213,30 @@ Shader "CardboardXR/VisionGlass"
                 }
                 else
                 {
-                    // Mode 0: Signature visionOS translucent smoked frosted glass with specular hairline edge.
+                    // Mode 0: Fake unlit smoked glass (75% dark translucent fill, thin white rim, gyro-gliding 2D sheen).
                     float diag = saturate(normUV.y * 0.65 + (1.0 - normUV.x) * 0.35);
                     float topWash = smoothstep(0.35, 1.0, normUV.y);
                     float edgeFrost = smoothstep(-14.0, 0.0, sd);
-                    half sheenAmt = (half)((0.028 * diag + 0.036 * topWash + 0.022 * edgeFrost) * sheenStrength * saturate((float)baseA * 2.2));
+                    float2 reflUv = normUV * 0.85 + _GlassGyroOffset.xy;
+                    half glint = SAMPLE_TEXTURE2D(_GlassReflectionTex, sampler_GlassReflectionTex, reflUv).r;
+                    half sheenAmt = (half)((0.028 * diag + 0.036 * topWash + 0.022 * edgeFrost + (float)glint * 0.14) *
+                        sheenStrength * saturate((float)baseA * 2.0));
                     outRgb = saturate(baseRgb + _RimColor.rgb * sheenAmt);
 
                     float rimW = max(_RimWidth, 1.1);
                     float rimMask = smoothstep(-rimW - aa * 0.5, -rimW + aa * 0.5, sd);
                     float specTL = lerp(0.24, 1.0, saturate(dot(n2d, float2(-0.45, 0.89)) * 0.5 + 0.5));
                     float specBR = 0.26 * saturate(dot(n2d, float2(0.42, -0.91)));
-                    half rimBlend = (half)(rimMask * rimStrength * 0.52 * max(specTL, specBR) * saturate((float)baseA * 2.4));
+                    half rimBlend = (half)(rimMask * rimStrength * 0.60 * max(specTL, specBR) * saturate((float)baseA * 2.4));
                     outRgb = lerp(outRgb, _RimColor.rgb, rimBlend);
                     outA = saturate(outA + rimBlend * 0.55h);
+                }
+
+                if (_FocusDim > 0.001)
+                {
+                    half luma = dot(outRgb, half3(0.299h, 0.587h, 0.114h));
+                    outRgb = lerp(outRgb, half3(luma, luma, luma), (half)(_FocusDim * 0.18));
+                    outRgb *= (half)(1.0 - _FocusDim * 0.22);
                 }
 
                 return half4(outRgb, outA * (half)shape);

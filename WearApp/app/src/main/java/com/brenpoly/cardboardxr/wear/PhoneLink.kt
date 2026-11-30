@@ -20,6 +20,7 @@ class PhoneLink(context: Context) : MessageClient.OnMessageReceivedListener {
         const val PATH_ROTARY = "/cardboardxr/rotary"
         const val PATH_GYRO = "/cardboardxr/gyro"
         const val PATH_GRAB = "/cardboardxr/grab"
+        const val PATH_HOLD = "/cardboardxr/hold"
         const val PATH_BYE = "/cardboardxr/bye"
         const val PATH_STATE = "/cardboardxr/state"
         private val EMPTY = ByteArray(0)
@@ -50,8 +51,11 @@ class PhoneLink(context: Context) : MessageClient.OnMessageReceivedListener {
     }
 
     fun sendHeartbeat() {
-        val modeByte = if (Session.singlePinchMode) 1.toByte() else 0.toByte()
-        send(PATH_HEARTBEAT, byteArrayOf(modeByte))
+        send(PATH_HEARTBEAT, byteArrayOf(1.toByte()))
+    }
+
+    fun sendHold(held: Boolean) {
+        send(PATH_HOLD, byteArrayOf(if (held) 1 else 0))
     }
 
     fun sendRotary(steps: Int) {
@@ -111,7 +115,9 @@ object Session {
     @Volatile var lastPhoneMs = Long.MIN_VALUE / 2
     @Volatile var phoneMode = MODE_WATCH
     @Volatile var systemGestureActive = false
-    @Volatile var singlePinchMode = false
+    @Volatile var singlePinchMode = true
+    @Volatile var virtualHeld = false
+        private set
     @Volatile var grabbing = false
         private set
     @Volatile var lastPinchRealtimeMs = 0L
@@ -130,6 +136,20 @@ object Session {
         onGrabChanged?.invoke(active)
     }
 
+    @Synchronized
+    fun setVirtualHold(held: Boolean) {
+        if (virtualHeld == held) return
+        virtualHeld = held
+        if (held) {
+            blankPinchesFor(60_000L)
+        } else {
+            blankUntilMs = SystemClock.elapsedRealtime() + 450L
+            detector?.reset()
+            detector?.suppressForMs(450L)
+        }
+        link?.sendHold(held)
+    }
+
     /** Suppresses IMU and system-gesture pinches for [durationMs] so haptic vibration never self-triggers. */
     fun blankPinchesFor(durationMs: Long) {
         val until = SystemClock.elapsedRealtime() + durationMs
@@ -141,8 +161,7 @@ object Session {
     fun sendPinch(): Boolean {
         val activeLink = link ?: return false
         val now = SystemClock.elapsedRealtime()
-        val minGap = if (singlePinchMode) MIN_SINGLE_PINCH_GAP_MS else MIN_DOUBLE_PINCH_GAP_MS
-        if (now < blankUntilMs || (lastPinchRealtimeMs > 0L && now - lastPinchRealtimeMs < minGap))
+        if (now < blankUntilMs || (lastPinchRealtimeMs > 0L && now - lastPinchRealtimeMs < MIN_SINGLE_PINCH_GAP_MS))
             return false
         pinches.incrementAndGet()
         lastPinchRealtimeMs = now
@@ -164,10 +183,9 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putFloat(SENSITIVITY, value).apply()
     }
 
-    fun singlePinchMode(context: Context): Boolean =
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(SINGLE_PINCH, false)
+    fun singlePinchMode(context: Context): Boolean = true
 
     fun setSinglePinchMode(context: Context, single: Boolean) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(SINGLE_PINCH, single).apply()
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(SINGLE_PINCH, true).apply()
     }
 }

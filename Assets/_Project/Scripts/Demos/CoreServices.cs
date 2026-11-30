@@ -38,7 +38,7 @@ namespace CardboardXR.Demos
         public DemoManager Demos => m_Demos;
         public SettingsSummoner Settings => m_Settings;
         // The head: where the user is and which way they look.
-        public Transform Head => m_Fusion.transform;
+        public Transform Head => m_Fusion != null ? m_Fusion.transform : null;
 
         public CoreState State => new(
             m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof, m_Passthrough.IsOn, m_HandTracker.enabled);
@@ -55,16 +55,21 @@ namespace CardboardXR.Demos
         // then 6DoF, which passthrough needs; then passthrough, as a choice 6DoF won't undo.
         public void Apply(CoreState state, bool forceArCoreSixDof = false)
         {
+            var cameraPaused = SettingsPanelHub.IsCameraPausedForExternalApp;
+            var locked3Dof = SettingsPanelHub.TravelMode || cameraPaused;
             var useUltrawide = m_Passthrough != null && m_Passthrough.UseUltrawide &&
                                state.Passthrough && !PinchRouter.SceneWantsHandPinch && !forceArCoreSixDof;
+            var wantSixDof = state.SixDof && !useUltrawide && !locked3Dof;
             // Always keep HandTracker on in 6DoF (when not in Ultrawide) so open-palm Home detection
             // works in every single app; PinchRouter.HandPinchMuted still protects Watch clicks.
-            m_HandTracker.enabled = state.SixDof && !useUltrawide;
-            if (!state.Passthrough)
-                m_Passthrough.Choose(false);
-            m_Fusion.SetMode(state.SixDof && !useUltrawide ? HeadPoseFusion.Mode.SixDof : HeadPoseFusion.Mode.ThreeDof);
-            if (state.Passthrough)
-                m_Passthrough.Choose(true);
+            if (m_HandTracker != null)
+                m_HandTracker.enabled = wantSixDof;
+            if (!state.Passthrough || cameraPaused)
+                m_Passthrough?.Choose(false);
+            if (m_Fusion != null)
+                m_Fusion.SetMode(wantSixDof ? HeadPoseFusion.Mode.SixDof : HeadPoseFusion.Mode.ThreeDof);
+            if (state.Passthrough && !cameraPaused)
+                m_Passthrough?.Choose(true);
         }
     }
 }

@@ -13,10 +13,10 @@ namespace ProjectBootstrap
         public override DemoCatalog.Entry Entry => new()
         {
             Id = "settings",
-            Title = "Impostazioni",
+            Title = "Preferenze",
             Description = "Configura la fotocamera passthrough tra obiettivo principale (6DoF) e grandangolare 0.5x per un riquadro molto più grande.",
             Tagline = "Scegli tra fotocamera principale e grandangolare 0.5x",
-            Icon = "settings",
+            Icon = "tune",
             Tint = new Color(0.32f, 0.42f, 0.52f),
             Requirements = new DemoRequirements { SixDof = Need.Any, Passthrough = Need.On, Hands = Need.Off, HandPinch = false },
         };

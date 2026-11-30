@@ -26,6 +26,7 @@ public final class WatchBridge {
     static final String PATH_ROTARY = "/cardboardxr/rotary";
     static final String PATH_GYRO = "/cardboardxr/gyro";
     static final String PATH_GRAB = "/cardboardxr/grab";
+    static final String PATH_HOLD = "/cardboardxr/hold";
     static final String PATH_BYE = "/cardboardxr/bye";
     static final String PATH_STATE = "/cardboardxr/state";
     // Connected while a heartbeat came within this long.
@@ -37,11 +38,14 @@ public final class WatchBridge {
     private static final AtomicInteger sRotary = new AtomicInteger();
     private static final AtomicInteger sGyroYawMicro = new AtomicInteger();
     private static final AtomicInteger sGyroPitchMicro = new AtomicInteger();
+    private static final AtomicInteger sHoldDowns = new AtomicInteger();
+    private static final AtomicInteger sHoldUps = new AtomicInteger();
     private static volatile long sLastHeartbeat = Long.MIN_VALUE / 2;
     private static volatile String sLastNodeId;
     private static volatile boolean sHandPinchWanted;
-    private static volatile boolean sSinglePinchMode;
+    private static volatile boolean sSinglePinchMode = true;
     private static volatile boolean sGrabbing;
+    private static volatile boolean sVirtualHeld;
     private static MessageClient sClient;
 
     private static final MessageClient.OnMessageReceivedListener sListener = WatchBridge::onMessage;
@@ -86,6 +90,18 @@ public final class WatchBridge {
     // Returns and clears accumulated wrist pitch delta (microradians, + = up) while grabbing.
     public static int pollGyroPitch() {
         return sGyroPitchMicro.getAndSet(0);
+    }
+
+    public static int pollHoldDowns() {
+        return sHoldDowns.getAndSet(0);
+    }
+
+    public static int pollHoldUps() {
+        return sHoldUps.getAndSet(0);
+    }
+
+    public static boolean isVirtualHeld() {
+        return sVirtualHeld;
     }
 
     // Tells the watch whether an object/window is currently grabbed so it streams gyro deltas and gives haptic feedback.
@@ -156,9 +172,25 @@ public final class WatchBridge {
                     sGyroPitchMicro.addAndGet(pitchMicro);
                 }
                 break;
+            case PATH_HOLD:
+                sLastHeartbeat = SystemClock.elapsedRealtime();
+                byte[] holdData = event.getData();
+                boolean held = holdData != null && holdData.length > 0 && holdData[0] != 0;
+                if (held && !sVirtualHeld) {
+                    sVirtualHeld = true;
+                    sHoldDowns.incrementAndGet();
+                } else if (!held && sVirtualHeld) {
+                    sVirtualHeld = false;
+                    sHoldUps.incrementAndGet();
+                }
+                break;
             case PATH_BYE:
                 sLastHeartbeat = Long.MIN_VALUE / 2;
                 sGrabbing = false;
+                if (sVirtualHeld) {
+                    sVirtualHeld = false;
+                    sHoldUps.incrementAndGet();
+                }
                 sGyroYawMicro.set(0);
                 sGyroPitchMicro.set(0);
                 break;

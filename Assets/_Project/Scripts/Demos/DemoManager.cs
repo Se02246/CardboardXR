@@ -64,12 +64,61 @@ namespace CardboardXR.Demos
             return false;
         }
 
+        public bool IsRunningId(string id)
+        {
+            if (string.IsNullOrEmpty(id))
+                return false;
+            if (m_Current != null && m_Current.Id == id)
+                return true;
+            for (var i = 0; i < m_OpenWindows.Count; i++)
+            {
+                if (m_OpenWindows[i].entry != null && m_OpenWindows[i].entry.Id == id)
+                    return true;
+            }
+            return false;
+        }
+
+        public bool EnterById(string id)
+        {
+            if (m_Catalog == null || string.IsNullOrEmpty(id))
+                return false;
+            var index = m_Catalog.IndexOf(id);
+            if (index < 0 || !m_Catalog.TryGet(index, out var entry))
+                return false;
+            Enter(entry);
+            return true;
+        }
+
         void Awake()
         {
             if (m_Catalog == null)
                 return;
             foreach (var entry in m_Catalog.Demos)
                 SessionLog.KeepTag(entry.LogTag);
+        }
+
+        void OnEnable() => SettingsPanelHub.CloseActiveAppRequested += HandleCloseActiveApp;
+
+        void OnDisable() => SettingsPanelHub.CloseActiveAppRequested -= HandleCloseActiveApp;
+
+        bool HandleCloseActiveApp()
+        {
+            if (m_Busy)
+                return false;
+            if (m_OpenWindows.Count > 0)
+            {
+                var topId = m_Current != null && IsWindowedApp(m_Current)
+                    ? m_Current.Id
+                    : m_OpenWindows[m_OpenWindows.Count - 1].entry.Id;
+                CloseApp(topId);
+                return true;
+            }
+            if (m_Current != null)
+            {
+                ExitToLobby();
+                return true;
+            }
+            return false;
         }
 
         IEnumerator Start()
@@ -164,6 +213,55 @@ namespace CardboardXR.Demos
             if (m_Busy || (m_Current == null && m_OpenWindows.Count == 0))
                 return;
             StartCoroutine(SwitchExclusive(null));
+        }
+
+        // Closes all open windowed apps (without unnecessary black fade when already in Lobby)
+        // and exits any active exclusive demo back to Lobby, clearing anchored objects.
+        public void CloseAllApps()
+        {
+            if (m_Busy)
+                return;
+            var hasExclusive = m_Current != null && !IsWindowedApp(m_Current);
+            if (!hasExclusive && m_OpenWindows.Count == 0)
+            {
+                m_Core?.Placer?.RemoveAll();
+                return;
+            }
+            if (hasExclusive)
+                StartCoroutine(SwitchExclusive(null));
+            else
+                StartCoroutine(CloseAllWindowedRoutine());
+        }
+
+        IEnumerator CloseAllWindowedRoutine()
+        {
+            m_Busy = true;
+            try
+            {
+                yield return UnloadAllWindowed();
+                if (m_Core != null)
+                {
+                    m_Core.Placer?.RemoveAll();
+                    PinchRouter.SceneWantsHandPinch = false;
+                    m_Core.Apply(m_BeforeDemo);
+                }
+                if (!string.IsNullOrEmpty(m_LoadedScene))
+                {
+                    var lobbyScene = SceneManager.GetSceneByPath(m_LoadedScene);
+                    if (lobbyScene.IsValid() && lobbyScene.isLoaded)
+                        SceneManager.SetActiveScene(lobbyScene);
+                }
+                else
+                {
+                    SceneManager.SetActiveScene(gameObject.scene);
+                }
+                Debug.Log("[Demos] Closed all open windowed apps via Clean Space");
+            }
+            finally
+            {
+                m_Busy = false;
+            }
+            Loaded?.Invoke(null);
         }
 
         bool TryRefocusWindowed(DemoCatalog.Entry entry)

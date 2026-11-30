@@ -2,6 +2,7 @@ using CardboardXR.Interaction;
 using CardboardXR.Stereo;
 using CardboardXR.UI;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace CardboardXR.Demos
 {
@@ -54,5 +55,14 @@ namespace CardboardXR.Demos
 
         // An empty area to group elements, such as one page of a panel.
         public static RectTransform CreateGroup(string name, RectTransform parent) => M3.Group(name, parent);
+
+        public static void MoveToOwnerScene(GameObject target, Component owner)
+        {
+            if (target == null || owner == null || target.transform.parent != null)
+                return;
+            var scene = owner.gameObject.scene;
+            if (scene.IsValid() && scene.isLoaded && target.scene != scene)
+                SceneManager.MoveGameObjectToScene(target, scene);
+        }
     }
 }

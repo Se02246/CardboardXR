@@ -163,7 +163,7 @@ namespace CardboardXR.UI
             text.textWrappingMode = TextWrappingModes.Normal;
             text.overflowMode = TextOverflowModes.Ellipsis;
             text.raycastTarget = false;
-            text.text = content;
+            M3LocalizedText.Bind(text, content);
             return text;
         }
 
@@ -187,15 +187,30 @@ namespace CardboardXR.UI
             return text;
         }
 
+        // A vector-style procedural sprite icon, size in dp.
+        public static Image SpriteIcon(string name, RectTransform parent, Sprite sprite, float size, Vector2 position, Color color)
+        {
+            var rect = NewRect(name, parent);
+            rect.anchoredPosition = position;
+            rect.sizeDelta = new Vector2(size, size);
+            var image = rect.gameObject.AddComponent<Image>();
+            image.sprite = sprite;
+            image.preserveAspect = true;
+            image.color = color;
+            image.raycastTarget = false;
+            return image;
+        }
+
         // How wide a button is for its label and icon, in dp.
         public static float ButtonWidth(string label, string icon)
         {
+            var display = AppLocalization.Translate(label ?? "");
             var assets = M3Assets.Instance;
-            var labelWidth = label.Length * 8.2f;
+            var labelWidth = display.Length * 8.2f;
             if (assets != null && assets.Medium != null)
             {
                 var (size, _) = M3Theme.Style(M3Theme.Type.LabelLarge);
-                labelWidth = PreferredWidth(assets.Medium, label, size);
+                labelWidth = PreferredWidth(assets.Medium, display, size);
             }
             return Mathf.Ceil(k_ButtonPadding * 2f + labelWidth + (string.IsNullOrEmpty(icon) ? 0f : k_IconSize + k_IconGap));
         }
@@ -245,10 +260,21 @@ namespace CardboardXR.UI
             return Finish(root, variant, button, container, outline, null, iconText, onClick, Color.white);
         }
 
+        // A round button holding a procedural sprite icon, k_ButtonHeight across.
+        public static M3Button SpriteIconButton(string name, RectTransform parent, Sprite sprite, M3Button.Variant variant,
+            Vector2 position, UnityAction onClick, float size = M3Theme.k_Target)
+        {
+            var (root, button, container, outline) = ButtonBase(name, parent, position, new Vector2(size, size), M3Theme.k_ShapeFull,
+                variant == M3Button.Variant.Outlined);
+            var iconImg = SpriteIcon("Icon", root, sprite, size * 0.58f, Vector2.zero, M3Theme.OnSurface);
+            return Finish(root, variant, button, container, outline, null, null, onClick, Color.white,
+                M3Theme.k_ShapeFull, iconImg);
+        }
+
         // A navigation-bar item for an orbiter toolbar: an icon in a pill indicator, over a label.
         public static M3Button ToolbarItem(string name, RectTransform parent, string icon, string label, Vector2 position, float width,
             UnityAction onClick, float height = 76f, float indicatorWidth = 64f, float indicatorHeight = 36f,
-            float iconSize = 24f, float labelFontSize = 0f)
+            float iconSize = 24f, float labelFontSize = 0f, Sprite iconSprite = null)
         {
             var compact = height < 68f;
             var iconY = compact ? 10f : 14f;
@@ -266,7 +292,12 @@ namespace CardboardXR.UI
                 M3Theme.k_ShapeFull, style: VisionSurfaceStyle.Glossy, rimStrength: 0.78f, sheenStrength: 0.90f);
             var stateImage = Surface("State Layer", indicator.rectTransform, Vector2.zero, new Vector2(indicatorWidth, indicatorHeight), Color.clear,
                 M3Theme.k_ShapeFull, style: VisionSurfaceStyle.Pure);
-            var iconText = Icon("Icon", root, icon, iconSize, new Vector2(0f, iconY), M3Theme.OnSurfaceVariant);
+            TMP_Text iconText = null;
+            Image iconImage = null;
+            if (iconSprite != null)
+                iconImage = SpriteIcon("Icon", root, iconSprite, iconSize * 1.15f, new Vector2(0f, iconY), M3Theme.OnSurfaceVariant);
+            else
+                iconText = Icon("Icon", root, icon, iconSize, new Vector2(0f, iconY), M3Theme.OnSurfaceVariant);
             var labelText = Text("Label", root, label, M3Theme.Type.LabelLarge, new Vector2(0f, labelY), new Vector2(width - 2f, labelH));
             if (labelFontSize > 0f)
                 labelText.fontSize = labelFontSize;
@@ -275,7 +306,7 @@ namespace CardboardXR.UI
             var state = root.gameObject.AddComponent<M3StateLayer>();
             state.Initialize(stateImage, button, M3Theme.OnSurfaceVariant);
             var m3 = root.gameObject.AddComponent<M3Button>();
-            m3.Initialize(M3Button.Variant.Toolbar, button, indicator, null, labelText, iconText, state, Color.white);
+            m3.Initialize(M3Button.Variant.Toolbar, button, indicator, null, labelText, iconText, state, Color.white, iconImage);
             if (onClick != null)
                 AddListener(button.onClick, onClick);
             return m3;
@@ -382,7 +413,7 @@ namespace CardboardXR.UI
         }
 
         static M3Button Finish(RectTransform root, M3Button.Variant variant, Button button, Image container, Image outline, TMP_Text label,
-            TMP_Text icon, UnityAction onClick, Color swatch, float radius = M3Theme.k_ShapeFull)
+            TMP_Text icon, UnityAction onClick, Color swatch, float radius = M3Theme.k_ShapeFull, Image iconImage = null)
         {
             if (variant == M3Button.Variant.Swatch && container != null &&
                 container.TryGetComponent<VisionSurfaceEffect>(out var fx))
@@ -396,7 +427,7 @@ namespace CardboardXR.UI
             var state = root.gameObject.AddComponent<M3StateLayer>();
             state.Initialize(stateImage, button, Color.white);
             var m3 = root.gameObject.AddComponent<M3Button>();
-            m3.Initialize(variant, button, container, outline, label, icon, state, swatch);
+            m3.Initialize(variant, button, container, outline, label, icon, state, swatch, iconImage);
             if (onClick != null)
                 AddListener(button.onClick, onClick);
             return m3;

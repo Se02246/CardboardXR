@@ -42,6 +42,8 @@ namespace CardboardXR.Demos.Browser
             SettingsSummoner.SetLookDownExtra("keyboard", ToggleKeyboard);
             SettingsSummoner.RecenterAction = RecenterAll;
             EnvironmentManager.IsolationChanged += OnIsolationChanged;
+            SettingsPanelHub.AppBackRequested += HandleAppBack;
+            SettingsPanelHub.CloseActiveAppRequested += HandleCloseActiveApp;
             PhoneAppShortcutStore.VrBrowserRouter.DirectOpenUrlHandler = OpenExternalUrl;
             var initialUrl = PhoneAppShortcutStore.VrBrowserRouter.PendingUrl;
             PhoneAppShortcutStore.VrBrowserRouter.PendingUrl = null;
@@ -85,6 +87,8 @@ namespace CardboardXR.Demos.Browser
                 PhoneAppShortcutStore.VrBrowserRouter.DirectOpenUrlHandler = null;
             ExitVr360Mode(restoreFlatUi: false);
             EnvironmentManager.IsolationChanged -= OnIsolationChanged;
+            SettingsPanelHub.AppBackRequested -= HandleAppBack;
+            SettingsPanelHub.CloseActiveAppRequested -= HandleCloseActiveApp;
             SettingsSummoner.ClearLookDownExtra();
             if (SettingsSummoner.RecenterAction == RecenterAll)
                 SettingsSummoner.RecenterAction = null;
@@ -267,9 +271,47 @@ namespace CardboardXR.Demos.Browser
 
         BrowserWindow GetActiveWindow()
         {
+            var gazeTarget = m_Core != null && m_Core.Gaze != null ? m_Core.Gaze.Target : null;
+            if (gazeTarget != null)
+            {
+                for (var i = 0; i < m_Windows.Count; i++)
+                {
+                    var win = m_Windows[i];
+                    if (win != null && win.Panel != null && gazeTarget.transform.IsChildOf(win.Panel))
+                        return win;
+                }
+            }
             if (m_Active == null && m_Windows.Count > 0)
                 m_Active = m_Windows[m_Windows.Count - 1];
             return m_Active;
+        }
+
+        bool HandleAppBack()
+        {
+            var win = m_VrWindow != null ? m_VrWindow : GetActiveWindow();
+            if (win == null)
+                return false;
+            win.GoBack();
+            return true;
+        }
+
+        bool HandleCloseActiveApp()
+        {
+            if (m_VrWindow != null)
+            {
+                ExitVr360Mode(restoreFlatUi: true);
+                return true;
+            }
+            var win = GetActiveWindow();
+            if (win != null)
+            {
+                OnWindowClosed(win);
+                if (m_Windows.Count == 0)
+                    m_Core?.Demos?.CloseApp("browser");
+                return true;
+            }
+            m_Core?.Demos?.CloseApp("browser");
+            return true;
         }
 
         void ToggleKeyboard() => m_Keyboard?.Toggle();

@@ -247,6 +247,87 @@ namespace CardboardXR.Stereo.Tests
             }
         }
 
+        [Test]
+        public void MagneticSnap_AttractsRayWithin150PercentZoneToNearestButton()
+        {
+            var canvas = CreateWorldCanvas(new Vector3(0f, 0f, 2f));
+            CreateGraphic<Image>(canvas, "Background", new Vector2(1000f, 1000f));
+            var btnA = CreateGraphic<Image>(canvas, "Button A", new Vector2(100f, 60f));
+            btnA.gameObject.AddComponent<Button>();
+            ((RectTransform)btnA.transform).anchoredPosition = new Vector2(0f, 0f);
+
+            var btnB = CreateGraphic<Image>(canvas, "Button B", new Vector2(100f, 60f));
+            btnB.gameObject.AddComponent<Button>();
+            ((RectTransform)btnB.transform).anchoredPosition = new Vector2(260f, 0f);
+
+            var gazeCanvas = canvas.GetComponent<GazeCanvas>();
+            // Near-miss 65 dp right of Button A center (half-width is 50 dp, 150% limit is 75 dp): snaps to Button A.
+            var snapRay = new Ray(new Vector3(0.065f, 0f, 0f), Vector3.forward);
+            Assert.IsTrue(gazeCanvas.Raycast(snapRay, 10f, out var hit, out _, out var snapPoint));
+            Assert.AreSame(btnA.gameObject, hit.gameObject);
+            Assert.IsTrue(snapPoint.HasValue);
+
+            // Farther miss at 130 dp (halfway between A and B, outside 150% cone of both): hits Background instead.
+            var midRay = new Ray(new Vector3(0.130f, 0f, 0f), Vector3.forward);
+            Assert.IsTrue(gazeCanvas.Raycast(midRay, 10f, out var bgHit, out _, out var bgSnap));
+            Assert.AreEqual("Background", bgHit.gameObject.name);
+            Assert.IsFalse(bgSnap.HasValue);
+        }
+
+        [Test]
+        public void MagneticSnap_KeepsReticleCenteredWithoutTeleporting()
+        {
+            var pointer = CreatePointer();
+            var reticleGo = Track(new GameObject("Reticle", typeof(MeshFilter), typeof(MeshRenderer)));
+            reticleGo.transform.SetParent(pointer.transform, false);
+            var reticle = reticleGo.AddComponent<GazeReticle>();
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            typeof(GazePointer).GetField("m_Reticle", flags)?.SetValue(pointer, reticle);
+
+            var canvas = CreateWorldCanvas(new Vector3(0f, 0f, 2f));
+            CreateGraphic<Image>(canvas, "Background", new Vector2(1000f, 1000f));
+            var btn = CreateGraphic<Image>(canvas, "Button", new Vector2(100f, 60f));
+            btn.gameObject.AddComponent<Button>();
+
+            // Near-miss 65 dp right of button center (inside 150% magnetic halo).
+            pointer.transform.position = new Vector3(0.065f, 0f, 0f);
+            pointer.UpdateGaze();
+
+            Assert.AreSame(btn.gameObject, pointer.Target);
+            Assert.IsTrue(pointer.MagneticSnapWorldPoint.HasValue);
+            Assert.Less(Vector3.Angle(Vector3.forward, reticle.LocalDirection), 0.01f);
+        }
+
+        [Test]
+        public void SmartReticle_FadesInOnlyOnInteractiveTargetsAndDrivesDwellRing()
+        {
+            Assert.AreEqual(0f, GazeReticle.ComputeTargetVisibility(false, false, 0f, 1.0f), 1e-5f);
+            Assert.AreEqual(1f, GazeReticle.ComputeTargetVisibility(false, false, 0f, 10.0f, alwaysVisible: true), 1e-5f);
+            Assert.AreEqual(1f, GazeReticle.ComputeTargetVisibility(true, false, 0f, 5.0f), 1e-5f);
+            Assert.AreEqual(1f, GazeReticle.ComputeTargetVisibility(false, true, 0f, 5.0f), 1e-5f);
+            Assert.AreEqual(1f, GazeReticle.ComputeTargetVisibility(false, false, 0.25f, 5.0f), 1e-5f);
+            Assert.AreEqual(0f, GazeReticle.ComputeTargetVisibility(true, true, 0.5f, 0f, alwaysVisible: true, forceHidden: true), 1e-5f);
+
+            var elapsed = 0f;
+            GazePointer.StepDwellTimer(true, true, true, false, 0.15f, 1.0f, ref elapsed, out var pEarly, out var clickEarly);
+            Assert.AreEqual(0f, pEarly, 1e-5f);
+            Assert.IsFalse(clickEarly);
+
+            GazePointer.StepDwellTimer(true, true, true, false, 0.60f, 1.0f, ref elapsed, out var pMid, out var clickMid);
+            Assert.Greater(pMid, 0.45f);
+            Assert.Less(pMid, 0.60f);
+            Assert.IsFalse(clickMid);
+
+            GazePointer.StepDwellTimer(true, true, true, false, 0.60f, 1.0f, ref elapsed, out var pFull, out var clickFull);
+            Assert.AreEqual(1f, pFull, 1e-5f);
+            Assert.IsTrue(clickFull);
+
+            // Changing target resets dwell timer.
+            GazePointer.StepDwellTimer(true, true, false, false, 0.10f, 1.0f, ref elapsed, out var pReset, out _);
+            Assert.AreEqual(0f, pReset, 1e-5f);
+            Assert.AreEqual(0f, elapsed, 1e-5f);
+        }
+
         static void MoveTo(GameObject target, Vector3 position)
         {
             target.transform.position = position;

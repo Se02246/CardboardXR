@@ -524,7 +524,6 @@ namespace CardboardXR.Stereo
             var factor = Mathf.Exp(rotarySteps * k_ScaleStepPerRotary);
             anchor.m_ScaleMultiplier = Mathf.Clamp(anchor.m_ScaleMultiplier * factor, k_MinScaleFactor, k_MaxScaleFactor);
             var scaled = anchor.m_BaseScale * anchor.m_ScaleMultiplier;
-            target.localScale = scaled;
             M3Fade.SetBaseScale(target.gameObject, scaled);
             anchor.m_LastResizeTime = Time.unscaledTime;
             return true;
@@ -541,7 +540,6 @@ namespace CardboardXR.Stereo
                 k_MinScaleFactor, k_MaxScaleFactor);
             anchor.m_ScaleMultiplier = mult;
             var clamped = anchor.m_BaseScale * mult;
-            target.localScale = clamped;
             M3Fade.SetBaseScale(target.gameObject, clamped);
             anchor.m_LastResizeTime = Time.unscaledTime;
             return true;
@@ -769,7 +767,7 @@ namespace CardboardXR.Stereo
 
             var headYaw = HeadYaw(head);
             var offset = transform.position - head.position;
-            m_FloatDistance = Mathf.Clamp(offset.magnitude, 0.85f, 3.60f);
+            m_FloatDistance = Mathf.Clamp(offset.magnitude, 0.60f, 3.50f);
             var dir = offset.sqrMagnitude > 1e-4f ? offset.normalized : head.forward;
             var worldYaw = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
             var pitch = Mathf.Asin(Mathf.Clamp(dir.y, -0.95f, 0.95f)) * Mathf.Rad2Deg;

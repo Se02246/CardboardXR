@@ -16,10 +16,17 @@ namespace CardboardXR.Interaction
         static readonly int k_Outer = Shader.PropertyToID("_Outer");
         static readonly int k_Outline = Shader.PropertyToID("_Outline");
         static readonly int k_Color = Shader.PropertyToID("_Color");
+        static readonly int k_Opacity = Shader.PropertyToID("_Opacity");
+        static readonly int k_DwellProgress = Shader.PropertyToID("_DwellProgress");
+        static readonly int k_DwellColor = Shader.PropertyToID("_DwellColor");
 
         const float k_MaxReticleDistance = 2.2f;
         const float k_DistanceSmoothRate = 18f;
         const float k_InteractiveGraceSeconds = 0.08f;
+        const float k_VisibilityGraceSeconds = 0.18f;
+        const float k_FadeInSpeed = 16f;
+        const float k_FadeOutSpeed = 7f;
+        const float k_DwellRingDegrees = 1.45f;
 
         [Tooltip("Diameter of the dot, in degrees.")]
         [SerializeField] float m_DotDegrees = 0.5f;
@@ -43,10 +50,18 @@ namespace CardboardXR.Interaction
         float m_TargetDistance = 1.85f;
         float m_Distance = 1.85f;
         bool m_Interactive;
+        bool m_ShowContextually;
+        float m_DwellProgress;
+        float m_Visibility;
+        float m_LastVisibleAt = float.NegativeInfinity;
         float m_LastInteractiveAt = float.NegativeInfinity;
         Vector3 m_LocalDirection = Vector3.forward;
         // 0 is the dot, 1 the full ring.
         float m_Growth;
+
+        public float Visibility => m_Visibility;
+        public float DwellProgress => m_DwellProgress;
+        public Vector3 LocalDirection => m_LocalDirection;
 
         // Whether a hand is in the camera's view, ready to pinch: the reticle turns light blue, since
         // otherwise nothing says whether a pinch will register.
@@ -55,16 +70,33 @@ namespace CardboardXR.Interaction
         // Whether the user is currently moving a grabbed window/object with the watch gyroscope.
         public bool Grabbing { get; set; }
 
-        public void SetTarget(float distance, bool interactive, Vector3? localDirection = null)
+        // Keeps the cursor continuously visible even far from interactive panels (e.g. Watch, Joy-Con, or setting).
+        public bool AlwaysVisible { get; set; }
+
+        // Temporarily hides the reticle during idle Cinema Mode viewing until user interaction or gaze movement.
+        public bool ForceHidden { get; set; }
+
+        public void SetTarget(float distance, bool interactive, Vector3? localDirection = null,
+            bool showContextually = true, float dwellProgress = 0f)
         {
             m_TargetDistance = Mathf.Clamp(distance - 0.002f, m_MinDistance, k_MaxReticleDistance);
             m_Interactive = interactive;
+            m_ShowContextually = showContextually;
+            m_DwellProgress = Mathf.Clamp01(dwellProgress);
             if (interactive)
                 m_LastInteractiveAt = Time.unscaledTime;
+            if (showContextually || m_DwellProgress > 0.001f)
+                m_LastVisibleAt = Time.unscaledTime;
             m_LocalDirection = localDirection.HasValue && localDirection.Value.sqrMagnitude > 1e-6f
                 ? localDirection.Value.normalized
                 : Vector3.forward;
         }
+
+        public static float ComputeTargetVisibility(bool showContextually, bool grabbing,
+            float dwellProgress, float secondsSinceVisible, bool alwaysVisible = false, bool forceHidden = false) =>
+            !forceHidden && (alwaysVisible || showContextually || grabbing || dwellProgress > 0.001f || secondsSinceVisible <= k_VisibilityGraceSeconds)
+                ? 1f
+                : 0f;
 
         void Awake()
         {
@@ -96,10 +128,20 @@ namespace CardboardXR.Interaction
             m_Growth = Mathf.Lerp(m_Growth, wantInteractive ? 1f : 0f, 1f - Mathf.Exp(-dt * m_GrowthSpeed));
             m_Distance = Mathf.Lerp(m_Distance, m_TargetDistance, 1f - Mathf.Exp(-dt * k_DistanceSmoothRate));
 
-            // Always a clean single dot (never expands into a ring that clutters video/content).
-            var outer = RadiusForDiameter(m_DotDegrees);
+            var targetVis = ComputeTargetVisibility(m_ShowContextually, Grabbing, m_DwellProgress,
+                Time.unscaledTime - m_LastVisibleAt, AlwaysVisible || SettingsPanelHub.AlwaysShowCursor, ForceHidden);
+            var fadeSpeed = targetVis > m_Visibility ? k_FadeInSpeed : k_FadeOutSpeed;
+            m_Visibility = Mathf.MoveTowards(m_Visibility, targetVis, Mathf.Max(0f, dt) * fadeSpeed);
+            if (m_Renderer != null)
+                m_Renderer.enabled = m_Visibility > 0.002f;
+
+            // Single smart dot normally; smoothly expands into an outer dwell progress ring while charging a dwell click.
+            var dotOuter = RadiusForDiameter(m_DotDegrees);
             var outline = Mathf.Tan(m_OutlineDegrees * Mathf.Deg2Rad);
-            var quadRadius = outer + outline;
+            var baseQuadRadius = dotOuter + outline;
+            var dwellQuadRadius = RadiusForDiameter(k_DwellRingDegrees);
+            var dwellWeight = m_DwellProgress > 0.001f ? 1f : 0f;
+            var quadRadius = Mathf.Lerp(baseQuadRadius, Mathf.Max(baseQuadRadius, dwellQuadRadius), dwellWeight);
 
             transform.localPosition = m_LocalDirection * m_Distance;
             transform.localRotation = Quaternion.FromToRotation(Vector3.forward, m_LocalDirection);
@@ -109,9 +151,12 @@ namespace CardboardXR.Interaction
             if (m_Material != null)
             {
                 m_Material.SetFloat(k_Inner, 0f);
-                m_Material.SetFloat(k_Outer, outer / quadRadius);
+                m_Material.SetFloat(k_Outer, dotOuter / quadRadius);
                 m_Material.SetFloat(k_Outline, outline / quadRadius);
                 m_Material.SetColor(k_Color, ResolveDotColor(Grabbing, m_Growth, m_Color, m_InteractiveColor, m_GrabColor));
+                m_Material.SetFloat(k_Opacity, m_Visibility);
+                m_Material.SetFloat(k_DwellProgress, m_DwellProgress);
+                m_Material.SetColor(k_DwellColor, m_InteractiveColor);
             }
         }
 

@@ -1,4 +1,5 @@
 using CardboardXR.Hands;
+using CardboardXR.Interaction;
 using CardboardXR.Stereo;
 using CardboardXR.UI;
 using TMPro;
@@ -7,13 +8,16 @@ using UnityEngine.UI;
 
 namespace CardboardXR.Demos
 {
-    // Spatial floating Notification Center window: shows the last 25 notifications with
-    // circular app icons, timestamps, clear/dismiss buttons, and one-tap app launch.
+    // Spatial floating Notification Center window: blurs the entire scene and other open windows
+    // into focus, appears directly in front of the user, and follows their gaze smoothly.
     public class NotificationCenterWindow : MonoBehaviour
     {
         const float k_Width = 590f;
         const float k_Height = 580f;
-        const float k_Distance = 1.45f;
+        const float k_Distance = M3Theme.k_OverlayDistance;
+        const float k_PositionSmoothTime = 0.25f;
+        const float k_OutsideCloseGuardSeconds = 0.25f;
+        public const float k_FollowDeadZoneDeg = 66.5f;
         const int k_RowsPerPage = 5;
 
         struct RowUi
@@ -29,6 +33,7 @@ namespace CardboardXR.Demos
 
         [SerializeField] HeadPoseFusion m_Fusion;
         [SerializeField] DemoManager m_Demos;
+        [SerializeField] StereoRig m_Rig;
 
         RectTransform m_Panel;
         GameObject m_AccessBanner;
@@ -41,15 +46,53 @@ namespace CardboardXR.Demos
         bool m_Shown;
         bool m_Subscribed;
         int m_Page;
+        float m_Yaw;
+        bool m_Following;
+        float m_YawSpeed;
+        Vector3 m_Center;
+        Vector3 m_CenterVel;
+        float m_BlurAmount;
+        bool m_HoldsFocusLock;
+        float m_OpenedAt;
+        bool m_EmptyClickSubscribed;
 
-        void OnEnable() => SettingsPanelHub.NotificationCenterRequested += OpenOrBringToFront;
+        public bool IsShown => m_Shown;
+        public RectTransform Panel => m_Panel;
 
-        void OnDisable() => SettingsPanelHub.NotificationCenterRequested -= OpenOrBringToFront;
+        void OnEnable()
+        {
+            SettingsPanelHub.NotificationCenterRequested += OpenOrBringToFront;
+            SettingsPanelHub.NotificationCenterToggleRequested += Toggle;
+            SettingsPanelHub.OpenRequested += OnOtherOverlayRequested;
+            SettingsPanelHub.AppsRequested += OnOtherOverlayRequested;
+            SettingsPanelHub.EnvironmentsRequested += OnOtherOverlayRequested;
+            SettingsPanelHub.EnvironmentsToggleRequested += OnOtherOverlayRequested;
+            SettingsPanelHub.MediaPanelRequested += OnOtherOverlayRequested;
+            SettingsPanelHub.ShizukuSetupRequested += OnOtherOverlayRequested;
+            SettingsPanelHub.CleanSpaceRequested += OnOtherOverlayRequested;
+            SettingsPanelHub.ControlCenterOpenChanged += OnControlCenterOpenChanged;
+        }
+
+        void OnDisable()
+        {
+            SettingsPanelHub.NotificationCenterRequested -= OpenOrBringToFront;
+            SettingsPanelHub.NotificationCenterToggleRequested -= Toggle;
+            SettingsPanelHub.OpenRequested -= OnOtherOverlayRequested;
+            SettingsPanelHub.AppsRequested -= OnOtherOverlayRequested;
+            SettingsPanelHub.EnvironmentsRequested -= OnOtherOverlayRequested;
+            SettingsPanelHub.EnvironmentsToggleRequested -= OnOtherOverlayRequested;
+            SettingsPanelHub.MediaPanelRequested -= OnOtherOverlayRequested;
+            SettingsPanelHub.ShizukuSetupRequested -= OnOtherOverlayRequested;
+            SettingsPanelHub.CleanSpaceRequested -= OnOtherOverlayRequested;
+            SettingsPanelHub.ControlCenterOpenChanged -= OnControlCenterOpenChanged;
+            ForceClearBlurAndLock();
+        }
 
         void Start() => EnsureBridgeSubscribed();
 
         void OnDestroy()
         {
+            ForceClearBlurAndLock();
             if (m_Subscribed && SystemBridge.Instance != null)
             {
                 SystemBridge.Instance.NotificationsChanged -= RefreshUi;
@@ -73,23 +116,119 @@ namespace CardboardXR.Demos
             EnsureBridgeSubscribed();
 
             m_Shown = true;
+            m_OpenedAt = Time.unscaledTime;
             m_Page = 0;
+            SettingsPanelHub.NotifyNotificationCenterOpen(true);
+            AcquireFocusInputLock();
+            SubscribeEmptyClick(true);
             SystemBridge.Instance?.ClearUnreadCount();
             SystemBridge.Instance?.SetFastPoll(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this), true);
 
-            var head = m_Fusion != null ? m_Fusion.transform : null;
-            WorldUi.BringToFront(m_Panel, head, k_Distance, 1f, 0f);
-            FloatingWindowHandle.Configure(m_Panel, Hide, restoreOnRecenter: true);
+            if (m_Fusion != null)
+            {
+                m_Center = m_Fusion.transform.position;
+                m_CenterVel = Vector3.zero;
+                m_Yaw = SettingsSummoner.IsLookUpBarShown ? SettingsSummoner.LookUpBarYaw : HeadYaw();
+                m_Following = false;
+                m_YawSpeed = 0f;
+                SettingsPanelHub.FocusOverlayYaw = m_Yaw;
+                SettingsPanelHub.HasFocusOverlayYaw = true;
+                PlacePanel();
+            }
 
+            SetLayerRecursive(m_Panel, StereoRig.FocusOverlayLayer);
+            M3Fade.Show(m_Panel.gameObject);
             RefreshUi();
         }
 
         public void Hide()
         {
             m_Shown = false;
+            SettingsPanelHub.NotifyNotificationCenterOpen(false);
+            if (!SettingsPanelHub.IsControlCenterOpen && !SettingsPanelHub.IsCleanConfirmOpen && !SettingsPanelHub.IsCoolingConfirmOpen)
+                SettingsPanelHub.HasFocusOverlayYaw = false;
+            ReleaseFocusInputLock();
+            SubscribeEmptyClick(false);
             SystemBridge.Instance?.SetFastPoll(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this), false);
             if (m_Panel != null)
                 M3Fade.Hide(m_Panel.gameObject);
+        }
+
+        void OnOtherOverlayRequested()
+        {
+            if (m_Shown)
+                Hide();
+        }
+
+        void OnControlCenterOpenChanged(bool open)
+        {
+            if (open && m_Shown)
+                Hide();
+        }
+
+        void OnEmptySpaceClicked()
+        {
+            if (!m_Shown || Time.unscaledTime - m_OpenedAt < k_OutsideCloseGuardSeconds)
+                return;
+            Hide();
+        }
+
+        void SubscribeEmptyClick(bool sub)
+        {
+            if (m_EmptyClickSubscribed == sub)
+                return;
+            m_EmptyClickSubscribed = sub;
+            if (sub)
+                GazePointer.EmptySpaceClicked += OnEmptySpaceClicked;
+            else
+                GazePointer.EmptySpaceClicked -= OnEmptySpaceClicked;
+        }
+
+        StereoRig ResolveRig() => m_Rig != null ? m_Rig : StereoRig.Instance;
+
+        void AcquireFocusInputLock()
+        {
+            if (SettingsSummoner.SuppressForFullscreen)
+                return;
+            GazeCanvas.AllowedLayerMask = (1 << StereoRig.FocusOverlayLayer) | (1 << StereoRig.FullscreenOverlayLayer);
+            GazePointer.OverlayCanvasesOnly = true;
+            m_HoldsFocusLock = true;
+        }
+
+        void ReleaseFocusInputLock()
+        {
+            if (!m_HoldsFocusLock)
+                return;
+            m_HoldsFocusLock = false;
+            if (!SettingsSummoner.SuppressForFullscreen && !SettingsPanelHub.IsControlCenterOpen &&
+                !SettingsPanelHub.IsCleanConfirmOpen && !SettingsPanelHub.IsCoolingConfirmOpen)
+            {
+                GazeCanvas.AllowedLayerMask = ~0;
+                GazePointer.OverlayCanvasesOnly = false;
+            }
+        }
+
+        void ForceClearBlurAndLock()
+        {
+            m_Shown = false;
+            m_BlurAmount = 0f;
+            SettingsPanelHub.NotifyNotificationCenterOpen(false);
+            if (!SettingsPanelHub.IsControlCenterOpen && !SettingsPanelHub.IsCleanConfirmOpen && !SettingsPanelHub.IsCoolingConfirmOpen)
+                SettingsPanelHub.HasFocusOverlayYaw = false;
+            SubscribeEmptyClick(false);
+            ReleaseFocusInputLock();
+            SpatialFocusBackdrop.SetOwnerAmount(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this), 0f);
+            if (!SettingsPanelHub.IsControlCenterOpen && !SettingsPanelHub.IsCleanConfirmOpen && !SettingsPanelHub.IsCoolingConfirmOpen)
+                ResolveRig()?.SetBackgroundBlur(0f);
+        }
+
+        static void SetLayerRecursive(Transform root, int layer)
+        {
+            if (root == null)
+                return;
+            root.gameObject.layer = layer;
+            for (var i = 0; i < root.childCount; i++)
+                SetLayerRecursive(root.GetChild(i), layer);
         }
 
         void EnsureBridgeSubscribed()
@@ -108,6 +247,8 @@ namespace CardboardXR.Demos
 
             m_Panel = WorldUi.Panel("Notification Center", null, new Vector2(k_Width, k_Height), k_Distance,
                 M3Theme.SurfaceContainerHigh, M3Theme.k_ShapePanel);
+            FloatingWindowHandle.Exclude(m_Panel);
+            WorldUi.MoveToOwnerScene(m_Panel.gameObject, this);
 
             // Header
             M3.Icon("BellIcon", m_Panel, "notifications", 28f, new Vector2(-246f, 246f), M3Theme.GlassAccent);
@@ -146,7 +287,13 @@ namespace CardboardXR.Demos
             m_NextBtn = M3.IconButton("NextPage", m_Panel, "chevron_right", M3Button.Variant.Tonal,
                 new Vector2(116f, footerY), () => ChangePage(1), 40f);
 
+            // Centered circular close orbiter underneath the panel, matching Settings / AppLibrary.
+            M3.IconButton("Close", m_Panel, "close", M3Button.Variant.Tonal,
+                new Vector2(0f, -(k_Height * 0.5f + 14f + 22f)), Hide, 44f);
+
             m_Panel.gameObject.AddComponent<NotificationCenterScrollTarget>().Initialize(this);
+            UiRenderQueue.ApplyRecursive(m_Panel, UiRenderQueue.k_PalmOverlayQueue);
+            SetLayerRecursive(m_Panel, StereoRig.FocusOverlayLayer);
             m_Panel.gameObject.SetActive(false);
         }
 
@@ -248,7 +395,7 @@ namespace CardboardXR.Demos
             m_Page = Mathf.Clamp(m_Page, 0, pages - 1);
 
             if (m_PageText != null)
-                m_PageText.text = $"Pagina {m_Page + 1} / {pages}";
+                m_PageText.text = AppLocalization.Translate($"Pagina {m_Page + 1} / {pages}");
             if (m_PrevBtn != null)
                 m_PrevBtn.Interactable = m_Page > 0;
             if (m_NextBtn != null)
@@ -270,7 +417,7 @@ namespace CardboardXR.Demos
                 var timeStr = SystemBridge.FormatTimestamp(item.PostTimeMs);
                 row.AppTime.text = string.IsNullOrEmpty(timeStr) ? appLabel : $"{appLabel} • {timeStr}";
                 row.Title.text = string.IsNullOrEmpty(item.Title) ? appLabel : item.Title;
-                row.Body.text = string.IsNullOrEmpty(item.Text) ? "Notifica" : item.Text;
+                row.Body.text = string.IsNullOrEmpty(item.Text) ? AppLocalization.Translate("Notifica") : item.Text;
 
                 var iconTex = bridge.GetAppIcon(item.PackageName);
                 if (iconTex != null)
@@ -305,7 +452,7 @@ namespace CardboardXR.Demos
             var item = bridge.Notifications[idx];
             var lbl = string.IsNullOrEmpty(item.AppName) ? item.PackageName : item.AppName;
             Hide();
-            PhoneAppShortcutStore.LaunchPackage(m_Demos, item.PackageName, lbl);
+            PhoneAppShortcutStore.LaunchNotification(m_Demos, item.PackageName, lbl, item.Key);
         }
 
         void OnRowDismissClicked(int slot)
@@ -339,10 +486,53 @@ namespace CardboardXR.Demos
             bridge.OpenNotificationAccessSettings();
         }
 
-        void Update()
+        void LateUpdate()
         {
-            if (m_Shown && SettingsSummoner.SuppressForFullscreen)
+            if (m_Shown && (SettingsSummoner.SuppressForFullscreen || SettingsSummoner.IsPanelOpen))
                 Hide();
+
+            var dt = Time.unscaledDeltaTime;
+            var targetBlur = m_Shown ? 1f : 0f;
+            var ownerId = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+            if (!Mathf.Approximately(m_BlurAmount, targetBlur))
+            {
+                var duration = m_Shown ? M3Fade.k_InSeconds : M3Fade.k_OutSeconds;
+                m_BlurAmount = Mathf.MoveTowards(m_BlurAmount, targetBlur, dt / Mathf.Max(0.01f, duration));
+                var eased = m_BlurAmount * m_BlurAmount * (3f - 2f * m_BlurAmount);
+                SpatialFocusBackdrop.SetOwnerAmount(ownerId, eased);
+                if (!SettingsPanelHub.IsControlCenterOpen && !SettingsPanelHub.IsCleanConfirmOpen && !SettingsPanelHub.IsCoolingConfirmOpen)
+                    ResolveRig()?.SetBackgroundBlur(eased);
+            }
+
+            if (m_Panel == null || !m_Panel.gameObject.activeInHierarchy || m_Fusion == null)
+                return;
+
+            m_Center = Vector3.SmoothDamp(m_Center, m_Fusion.transform.position, ref m_CenterVel,
+                k_PositionSmoothTime, Mathf.Infinity, dt);
+            var halfWidth = k_Width * 0.5f * M3Theme.DpToMeters(1f, k_Distance);
+            var deadZone = Mathf.Max(k_FollowDeadZoneDeg,
+                Mathf.Atan2(halfWidth, k_Distance) * Mathf.Rad2Deg + SettingsSummoner.k_FollowMargin);
+            m_Yaw = SettingsSummoner.FollowYaw(m_Yaw, HeadYaw(), deadZone, ref m_Following, ref m_YawSpeed, dt);
+            if (m_Shown)
+                SettingsPanelHub.FocusOverlayYaw = m_Yaw;
+            PlacePanel();
+        }
+
+        void PlacePanel()
+        {
+            if (m_Panel == null)
+                return;
+            var dir = Quaternion.Euler(0f, m_Yaw, 0f) * Vector3.forward;
+            var pos = m_Center + dir * k_Distance;
+            m_Panel.SetPositionAndRotation(pos, M3Theme.FacingRotation(pos, m_Center));
+        }
+
+        float HeadYaw()
+        {
+            if (m_Fusion == null)
+                return 0f;
+            var flat = Vector3.ProjectOnPlane(m_Fusion.transform.forward, Vector3.up);
+            return flat.sqrMagnitude > 1e-4f ? Quaternion.LookRotation(flat.normalized).eulerAngles.y : m_Yaw;
         }
     }
 }

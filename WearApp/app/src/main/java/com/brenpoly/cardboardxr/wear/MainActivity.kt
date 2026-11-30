@@ -19,11 +19,10 @@ import kotlin.math.abs
 /**
  * Pixel Watch companion activity for CardboardXR.
  *
- * Lets the user choose between:
- *  - DOPPIO PINCH (Modo: 2×): uses the Pixel Watch's native system Double Pinch service
- *    (`com.google.wear.input.GestureInputManager` via [SystemGestureDetector]).
- *  - PINCH SINGOLO (Modo: 1×): uses a fast single-pinch detector on the wrist and also keeps
- *    the phone's single-pinch active.
+ * Minimalist layout:
+ *  - Pause/Resume button at the top
+ *  - Large central button ("Tocca per interagire") that clicks on tap and drags smoothly while held
+ *  - Always uses Single Pinch on the wrist IMU + rotating crown scrolling
  */
 class MainActivity : Activity() {
     companion object {
@@ -32,7 +31,6 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var dashboard: WatchDashboardView
-    private lateinit var systemGesture: SystemGestureDetector
     private var lastObservedPinchMs = 0L
     private var rotaryAccumulator = 0f
 
@@ -53,55 +51,43 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        Session.singlePinchMode = Prefs.singlePinchMode(this)
-
-        systemGesture = SystemGestureDetector(this) {
-            triggerWatchClick()
-        }
+        Session.singlePinchMode = true
 
         dashboard = WatchDashboardView(
             context = this,
-            onCenterClick = {
+            onCenterDown = {
                 if (!Session.running) {
                     PinchService.start(this)
                     updateKeepScreenOn(true)
+                    dashboard.triggerPulse()
+                    vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
                 } else {
-                    triggerWatchClick()
+                    Session.setVirtualHold(true)
+                    vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                    dashboard.triggerPulse()
                 }
-            },
-            onTogglePinchMode = {
-                val nextSingle = !Session.singlePinchMode
-                Session.singlePinchMode = nextSingle
-                Prefs.setSinglePinchMode(this, nextSingle)
-                Session.detector?.reset()
-                Session.detector?.singlePinchMode = nextSingle
-                Session.link?.sendHeartbeat()
-                Session.blankPinchesFor(450L)
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
                 refresh()
             },
-            onSettingsClick = {
-                if (Session.running) {
-                    Session.blankPinchesFor(450L)
-                    vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-                    Session.link?.send(PhoneLink.PATH_SETTINGS)
+            onCenterUp = {
+                if (Session.virtualHeld) {
+                    Session.setVirtualHold(false)
                 }
+                refresh()
             },
-            onTopPillClick = {
-                if (!Session.singlePinchMode && systemGesture.isSupported && !systemGesture.isEnabledInSystem) {
-                    systemGesture.openSystemGestureSettings()
-                } else {
-                    Session.blankPinchesFor(450L)
-                    vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-                    if (Session.running) {
-                        PinchService.stop(this)
-                        updateKeepScreenOn(false)
-                    } else {
-                        PinchService.start(this)
-                        updateKeepScreenOn(true)
-                    }
-                    refresh()
+            onPauseClick = {
+                if (Session.virtualHeld) {
+                    Session.setVirtualHold(false)
                 }
+                Session.blankPinchesFor(450L)
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                if (Session.running) {
+                    PinchService.stop(this)
+                    updateKeepScreenOn(false)
+                } else {
+                    PinchService.start(this)
+                    updateKeepScreenOn(true)
+                }
+                refresh()
             }
         )
         setContentView(dashboard)
@@ -117,22 +103,9 @@ class MainActivity : Activity() {
         updateKeepScreenOn(true)
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        systemGesture.attach()
-        refresh()
-    }
-
-    override fun onDetachedFromWindow() {
-        systemGesture.detach()
-        super.onDetachedFromWindow()
-    }
-
     override fun onResume() {
         super.onResume()
         dashboard.requestFocus()
-        systemGesture.attach()
-        systemGesture.refreshEnabledState()
         updateKeepScreenOn(Session.running)
         handler.post(tick)
     }
@@ -141,8 +114,6 @@ class MainActivity : Activity() {
         if (Session.running &&
             event.action == MotionEvent.ACTION_SCROLL &&
             event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) {
-            // Positive steps = crown rotated clockwise / down (scroll down or move window farther).
-            // Negative steps = crown rotated counter-clockwise / up (scroll up or pull window closer).
             val delta = -event.getAxisValue(MotionEvent.AXIS_SCROLL)
             rotaryAccumulator += delta * 100f
             dashboard.rotaryAngleOffset = (dashboard.rotaryAngleOffset + delta * 18f) % 360f
@@ -158,6 +129,9 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (Session.virtualHeld) {
+            Session.setVirtualHold(false)
+        }
         handler.removeCallbacks(tick)
         super.onPause()
     }
@@ -167,20 +141,15 @@ class MainActivity : Activity() {
                 keyCode == KeyEvent.KEYCODE_STEM_2 ||
                 keyCode == KeyEvent.KEYCODE_ENTER ||
                 keyCode == KeyEvent.KEYCODE_DPAD_CENTER)) {
-            triggerWatchClick()
+            if (Session.sendPinch()) {
+                Session.blankPinchesFor(420L)
+                lastObservedPinchMs = Session.lastPinchRealtimeMs
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                dashboard.triggerPulse()
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
-    }
-
-    private fun triggerWatchClick() {
-        if (Session.sendPinch()) {
-            Session.blankPinchesFor(420L)
-            lastObservedPinchMs = Session.lastPinchRealtimeMs
-            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-            dashboard.pinchCount = Session.pinches.get()
-            dashboard.triggerPulse()
-        }
     }
 
     private fun updateKeepScreenOn(keepOn: Boolean) {
@@ -199,13 +168,8 @@ class MainActivity : Activity() {
             dashboard.triggerPulse()
         }
         dashboard.isRunning = running
-        dashboard.isPhoneConnected = Session.phoneConnected
-        dashboard.isHandMode = Session.phoneMode == Session.MODE_HAND
-        dashboard.isSinglePinchMode = Session.singlePinchMode
+        dashboard.isHolding = Session.virtualHeld
         dashboard.isGrabbing = Session.grabbing
-        dashboard.isSystemGestureSupported = systemGesture.isSupported
-        dashboard.isSystemGestureEnabled = systemGesture.isEnabledInSystem
-        dashboard.pinchCount = Session.pinches.get()
         dashboard.invalidate()
     }
 }

@@ -10,8 +10,9 @@ using UnityEngine.UI;
 namespace CardboardXR.Demos.PhoneApps
 {
     // Floating 3D window rendering a live real Android app on a Shizuku VirtualDisplay.
-    // Opens in vertical smartphone orientation by default with a Rotate button to toggle
-    // dynamically between vertical (portrait) and horizontal (landscape). Logs [PhoneApps].
+    // Opens in zoomed-out 16:9 tablet landscape by default for apps that support it, with a
+    // View-Mode button to switch between tablet (landscape) and phone (portrait). Portrait-only
+    // apps open directly in vertical phone orientation without the View-Mode toggle. Logs [PhoneApps].
     public class PhoneAppWindow : MonoBehaviour, IWatchScrollable
     {
         const float k_DefaultDistance = 1.65f;
@@ -28,14 +29,18 @@ namespace CardboardXR.Demos.PhoneApps
         TMP_Text m_OverlayText;
         M3Button m_BackButton;
         M3Button m_VrFullscreenButton;
-        M3Button m_RotateButton;
-        M3Button m_KeyboardButton;
+        M3Button m_ViewModeButton;
+        M3Button m_CinemaButton;
 
         string m_PackageName;
         string m_ActivityName;
+        string m_InitialNotificationKey;
         string m_AppLabel;
         Color m_AccentColor;
+        PhoneAppAspectRatio m_AspectRatio = PhoneAppAspectRatio.Ratio16x9;
+        int m_SupportedAspectMask = PhoneAppsRules.AllAspectsMask;
         bool m_Landscape;
+        bool m_SupportsLandscape = true;
         bool m_IsFullscreenVr;
         bool m_HasFirstFrame;
         int m_LoggedDisplayId = -1;
@@ -45,6 +50,7 @@ namespace CardboardXR.Demos.PhoneApps
         float m_Distance = k_DefaultDistance;
         float m_NextCapture;
         float m_NextDiagPoll;
+        float m_NextCapabilityPoll;
         float m_PendingRotarySteps;
         float m_NextRotarySwipeAt;
 
@@ -52,7 +58,6 @@ namespace CardboardXR.Demos.PhoneApps
         Func<int> m_WindowCountProvider;
         Action<PhoneAppWindow> m_OnFocus;
         Action<PhoneAppWindow> m_OnClose;
-        Action m_OnToggleKeyboard;
         Action<PhoneAppWindow> m_OnToggleFullscreen;
 
         static int s_StaggerSlot;
@@ -68,9 +73,31 @@ namespace CardboardXR.Demos.PhoneApps
         public RectTransform Panel => m_Panel;
         public string PackageName => m_PackageName;
         public string AppLabel => m_AppLabel;
+        public PhoneAppAspectRatio AspectRatio => m_AspectRatio;
+        public int SupportedAspectMask => m_SupportedAspectMask;
         public bool IsLandscape => m_Landscape;
+        public bool SupportsLandscape => m_SupportsLandscape;
+        public M3Button ViewModeButton => m_ViewModeButton;
+        public M3Button VrFullscreenButton => m_VrFullscreenButton;
+        public M3Button CinemaButton => m_CinemaButton;
         public Texture2D ScreenTexture => m_Texture;
         public event Action<Texture2D> TextureChanged;
+
+        public float EffectiveWorldWidthMeters
+        {
+            get
+            {
+                if (m_Panel == null)
+                    return PhoneAppsRules.PanelSize(m_AspectRatio).x * M3Theme.DpToMeters(1f, m_Distance) * k_DefaultScaleFactor;
+                var dpW = m_Panel.rect.width > 0.01f ? m_Panel.rect.width : m_Panel.sizeDelta.x;
+                var unitScale = Mathf.Abs(M3Fade.GetBaseScale(m_Panel.gameObject).x);
+                if (unitScale <= 1e-5f)
+                    unitScale = Mathf.Abs(m_Panel.localScale.x);
+                if (unitScale <= 1e-5f)
+                    unitScale = M3Theme.DpToMeters(1f, m_Distance) * k_DefaultScaleFactor;
+                return dpW * unitScale;
+            }
+        }
 
         public bool IsFullscreenVr
         {
@@ -97,29 +124,42 @@ namespace CardboardXR.Demos.PhoneApps
             Action<PhoneAppWindow> onFocus,
             Action<PhoneAppWindow> onClose,
             Action onToggleKeyboard,
-            Action<PhoneAppWindow> onToggleFullscreen = null)
+            Action<PhoneAppWindow> onToggleFullscreen = null,
+            bool supportsLandscape = true,
+            string initialNotificationKey = null,
+            int supportedAspectMask = -1)
         {
-            var initialSize = PhoneAppsRules.PanelSize(landscape: false);
+            var resolvedMask = supportedAspectMask > 0
+                ? (supportedAspectMask & PhoneAppsRules.AllAspectsMask)
+                : (supportsLandscape ? PhoneAppsRules.AllAspectsMask : PhoneAppsRules.PortraitOnlyMask);
+            if (resolvedMask == 0)
+                resolvedMask = PhoneAppsRules.AspectBit9x16;
+            var initialAspect = PhoneAppsRules.DefaultInitialAspect(resolvedMask);
+            var initialLandscape = PhoneAppsRules.IsLandscapeAspect(initialAspect);
+            var initialSize = PhoneAppsRules.PanelSize(initialAspect);
             var panel = WorldUi.BorderlessWindow($"PhoneApp - {label}", parent, initialSize, k_DefaultDistance, k_DefaultScaleFactor);
             var win = panel.gameObject.AddComponent<PhoneAppWindow>();
             win.m_Panel = panel;
             win.m_Distance = k_DefaultDistance;
             win.m_PackageName = packageName;
             win.m_ActivityName = activityName;
+            win.m_InitialNotificationKey = initialNotificationKey ?? "";
             win.m_AppLabel = string.IsNullOrWhiteSpace(label) ? packageName : label;
             win.m_AccentColor = accentColor;
-            win.m_Landscape = false;
+            win.m_SupportedAspectMask = resolvedMask;
+            win.m_SupportsLandscape = (resolvedMask & (PhoneAppsRules.AspectBit16x9 | PhoneAppsRules.AspectBit4x3)) != 0;
+            win.m_AspectRatio = initialAspect;
+            win.m_Landscape = initialLandscape;
             win.m_HeadProvider = headProvider;
             win.m_WindowCountProvider = windowCountProvider;
             win.m_OnFocus = onFocus;
             win.m_OnClose = onClose;
-            win.m_OnToggleKeyboard = onToggleKeyboard;
             win.m_OnToggleFullscreen = onToggleFullscreen;
 
             win.BuildUi();
             win.ApplyOrientationLayout();
             win.InitSession(androidHost);
-            FloatingWindowHandle.Configure(panel, () => win.m_OnClose?.Invoke(win), restoreOnRecenter: false);
+            FloatingWindowHandle.Configure(panel, () => win.m_OnClose?.Invoke(win), restoreOnRecenter: false, allowCinemaMode: true);
             SpatialWindowAnchor.SyncBaseScale(panel);
             return win;
         }
@@ -127,8 +167,8 @@ namespace CardboardXR.Demos.PhoneApps
         void BuildUi()
         {
             var topBarImage = M3.Surface("Top Ornament", m_Panel,
-                new Vector2(0f, PhoneAppsRules.TopBarY(m_Landscape)),
-                new Vector2(PhoneAppsRules.TopBarWidth(m_Landscape), 50f),
+                new Vector2(0f, PhoneAppsRules.TopBarY(m_AspectRatio)),
+                new Vector2(PhoneAppsRules.TopBarWidth(m_AspectRatio), 50f),
                 M3Theme.SurfaceContainerHigh, M3Theme.k_ShapeFull, raycastTarget: true);
             m_TopBar = topBarImage.rectTransform;
 
@@ -140,17 +180,19 @@ namespace CardboardXR.Demos.PhoneApps
             m_TitleText.textWrappingMode = TextWrappingModes.NoWrap;
             m_TitleRect = m_TitleText.rectTransform;
 
-            m_VrFullscreenButton = M3.IconButton("VR Fullscreen", m_TopBar, "360", M3Button.Variant.Tonal,
+            m_VrFullscreenButton = M3.SpriteIconButton("VR Fullscreen", m_TopBar, M3Shapes.VrGoggles, M3Button.Variant.Tonal,
                 Vector2.zero, OnVrFullscreenClicked, 38f);
-            m_RotateButton = M3.IconButton("Rotate", m_TopBar, "refresh", M3Button.Variant.Tonal,
-                Vector2.zero, ToggleOrientation, 38f);
-            m_KeyboardButton = M3.IconButton("Keyboard", m_TopBar, "keyboard", M3Button.Variant.Tonal,
-                Vector2.zero, OnKeyboardClicked, 38f);
+            m_ViewModeButton = M3.Key("View Mode", m_TopBar, PhoneAppsRules.AspectLabel(m_AspectRatio), M3Button.Variant.Tonal,
+                Vector2.zero, new Vector2(58f, 38f), CycleAspectRatio);
+            if (m_ViewModeButton.Label != null)
+                m_ViewModeButton.Label.fontSize = 13f;
+            m_CinemaButton = M3.IconButton("Cinema Mode", m_TopBar, "movie", M3Button.Variant.Tonal,
+                Vector2.zero, OnCinemaClicked, 38f);
 
-            var dims = PhoneAppsRules.DisplaySize(m_Landscape);
+            var dims = PhoneAppsRules.DisplaySize(m_AspectRatio);
             AllocateTextures(dims.x, dims.y);
 
-            m_Screen = M3.RoundedScreen("Phone App Screen", m_Panel, Vector2.zero, PhoneAppsRules.ScreenSize(m_Landscape),
+            m_Screen = M3.RoundedScreen("Phone App Screen", m_Panel, Vector2.zero, PhoneAppsRules.ScreenSize(m_AspectRatio),
                 42f, raycastTarget: true, rimStrength: 0.58f, sheenStrength: 0.18f);
             m_ScreenRect = m_Screen.rectTransform;
             m_Screen.texture = m_Texture;
@@ -167,13 +209,19 @@ namespace CardboardXR.Demos.PhoneApps
             m_OverlayText.textWrappingMode = TextWrappingModes.Normal;
         }
 
+        static void ReleaseTexture(Texture2D texture)
+        {
+            if (texture == null) return;
+            if (Application.isPlaying)
+                Destroy(texture);
+            else
+                DestroyImmediate(texture);
+        }
+
         void AllocateTextures(int width, int height)
         {
-            if (m_Texture != null)
-            {
-                Destroy(m_Texture);
-                m_Texture = null;
-            }
+            ReleaseTexture(m_Texture);
+            m_Texture = null;
 
             m_TexWidth = width;
             m_TexHeight = height;
@@ -202,37 +250,56 @@ namespace CardboardXR.Demos.PhoneApps
 
         void ApplyOrientationLayout()
         {
-            m_Panel.sizeDelta = PhoneAppsRules.PanelSize(m_Landscape);
+            var topW = PhoneAppsRules.TopBarWidth(m_AspectRatio);
+            m_Panel.sizeDelta = PhoneAppsRules.PanelSize(m_AspectRatio);
             if (m_ScreenRect != null)
-                m_ScreenRect.sizeDelta = PhoneAppsRules.ScreenSize(m_Landscape);
+                m_ScreenRect.sizeDelta = PhoneAppsRules.ScreenSize(m_AspectRatio);
 
             if (m_TopBar != null)
             {
-                m_TopBar.anchoredPosition = new Vector2(0f, PhoneAppsRules.TopBarY(m_Landscape));
-                m_TopBar.sizeDelta = new Vector2(PhoneAppsRules.TopBarWidth(m_Landscape), 50f);
+                m_TopBar.anchoredPosition = new Vector2(0f, PhoneAppsRules.TopBarY(m_AspectRatio));
+                m_TopBar.sizeDelta = new Vector2(topW, 50f);
             }
 
-            if (m_Landscape)
+            var canSwitch = PhoneAppsRules.CountSupportedAspects(m_SupportedAspectMask) > 1;
+            if (m_ViewModeButton != null)
+                m_ViewModeButton.gameObject.SetActive(canSwitch);
+
+            var backX = -topW * 0.5f + 28f;
+            var cinemaX = topW * 0.5f - 28f;
+            SetAnchoredX(m_BackButton, backX);
+            SetAnchoredX(m_CinemaButton, cinemaX);
+
+            float rightOccupiedLeftEdge;
+            if (canSwitch)
             {
-                SetAnchoredX(m_BackButton, -346f);
-                m_TitleRect.anchoredPosition = new Vector2(-56f, 0f);
-                m_TitleRect.sizeDelta = new Vector2(510f, 34f);
-                SetAnchoredX(m_VrFullscreenButton, 246f);
-                SetAnchoredX(m_RotateButton, 296f);
-                SetAnchoredX(m_KeyboardButton, 346f);
+                var viewX = cinemaX - 58f;
+                var vrX = viewX - 56f;
+                SetAnchoredX(m_ViewModeButton, viewX);
+                SetAnchoredX(m_VrFullscreenButton, vrX);
+                rightOccupiedLeftEdge = vrX - 24f;
             }
             else
             {
-                SetAnchoredX(m_BackButton, -182f);
-                m_TitleRect.anchoredPosition = new Vector2(-46f, 0f);
-                m_TitleRect.sizeDelta = new Vector2(216f, 34f);
-                SetAnchoredX(m_VrFullscreenButton, 90f);
-                SetAnchoredX(m_RotateButton, 136f);
-                SetAnchoredX(m_KeyboardButton, 182f);
+                var vrX = cinemaX - 48f;
+                SetAnchoredX(m_VrFullscreenButton, vrX);
+                rightOccupiedLeftEdge = vrX - 24f;
             }
 
-            if (m_RotateButton != null)
-                m_RotateButton.Selected = m_Landscape;
+            var leftOccupiedRightEdge = backX + 24f;
+            var titleWidth = Mathf.Max(84f, rightOccupiedLeftEdge - leftOccupiedRightEdge - 16f);
+            var titleCenterX = (leftOccupiedRightEdge + rightOccupiedLeftEdge) * 0.5f;
+            if (m_TitleRect != null)
+            {
+                m_TitleRect.anchoredPosition = new Vector2(titleCenterX, 0f);
+                m_TitleRect.sizeDelta = new Vector2(titleWidth, 34f);
+            }
+
+            if (m_ViewModeButton != null)
+            {
+                m_ViewModeButton.Text = PhoneAppsRules.AspectLabel(m_AspectRatio);
+                m_ViewModeButton.Selected = !m_Landscape;
+            }
         }
 
         static void SetAnchoredX(M3Button button, float x)
@@ -249,7 +316,7 @@ namespace CardboardXR.Demos.PhoneApps
             {
                 try
                 {
-                    m_Session = hostObj.Call<AndroidJavaObject>("createSession", m_PackageName, m_ActivityName ?? "", m_Landscape);
+                    m_Session = hostObj.Call<AndroidJavaObject>("createSessionWithAspect", m_PackageName, m_ActivityName ?? "", (int)m_AspectRatio, m_SupportedAspectMask, m_InitialNotificationKey ?? "");
                     m_Buffer0Obj = m_Session.Call<AndroidJavaObject>("getBuffer", 0);
                     m_Buffer1Obj = m_Session.Call<AndroidJavaObject>("getBuffer", 1);
                     unsafe
@@ -259,7 +326,7 @@ namespace CardboardXR.Demos.PhoneApps
                         if (m_Buffer1Obj != null)
                             m_Buffer1Ptr = (IntPtr)AndroidJNI.GetDirectBufferAddress(m_Buffer1Obj.GetRawObject());
                     }
-                    Debug.Log($"[PhoneApps] Opened virtual app window: {m_PackageName} (vertical)");
+                    Debug.Log($"[PhoneApps] Opened virtual app window: {m_PackageName} ({PhoneAppsRules.AspectLabel(m_AspectRatio)}, mask={m_SupportedAspectMask})");
                 }
                 catch (Exception e)
                 {
@@ -267,7 +334,7 @@ namespace CardboardXR.Demos.PhoneApps
                 }
             }
 #else
-            Debug.Log($"[PhoneApps] Opened window (Editor preview): {m_PackageName} (vertical)");
+            Debug.Log($"[PhoneApps] Opened window (Editor preview): {m_PackageName} ({(m_Landscape ? "tablet landscape" : "vertical")}, supportsLandscape={m_SupportsLandscape})");
 #endif
         }
 
@@ -276,6 +343,24 @@ namespace CardboardXR.Demos.PhoneApps
             if (Mathf.Abs(m_PendingRotarySteps) > 0.01f && Time.unscaledTime >= m_NextRotarySwipeAt)
                 FlushRotaryScroll();
 #if UNITY_ANDROID && !UNITY_EDITOR
+            if (m_SupportsLandscape && !m_IsFullscreenVr && m_Session != null && Time.unscaledTime >= m_NextCapabilityPoll)
+            {
+                m_NextCapabilityPoll = Time.unscaledTime + 0.35f;
+                try
+                {
+                    var latestMask = m_Session.Call<int>("getSupportedAspectMask") & PhoneAppsRules.AllAspectsMask;
+                    if (latestMask != 0 && latestMask != m_SupportedAspectMask)
+                    {
+                        m_SupportedAspectMask = latestMask;
+                        m_SupportsLandscape = (latestMask & (PhoneAppsRules.AspectBit16x9 | PhoneAppsRules.AspectBit4x3)) != 0;
+                        if (!PhoneAppsRules.IsAspectSupported(m_AspectRatio, latestMask))
+                            ApplyAspectRatio(PhoneAppsRules.DefaultInitialAspect(latestMask), notifySession: false, force: true);
+                        else
+                            ApplyOrientationLayout();
+                    }
+                }
+                catch (Exception) { }
+            }
             if (PauseCapture || m_Session == null || (m_Buffer0Ptr == IntPtr.Zero && m_Buffer1Ptr == IntPtr.Zero) || Time.unscaledTime < m_NextCapture)
                 return;
             var count = m_WindowCountProvider != null ? m_WindowCountProvider() : 1;
@@ -338,23 +423,41 @@ namespace CardboardXR.Demos.PhoneApps
 #endif
         }
 
-        public void ToggleOrientation() => SetOrientation(!m_Landscape);
+        public void CycleAspectRatio()
+        {
+            if (PhoneAppsRules.CountSupportedAspects(m_SupportedAspectMask) <= 1)
+                return;
+            var next = PhoneAppsRules.NextSupportedAspect(m_AspectRatio, m_SupportedAspectMask);
+            SetAspectRatio(next);
+        }
 
-        public void SetOrientation(bool landscape)
+        public void SetAspectRatio(PhoneAppAspectRatio ratio, bool force = false) =>
+            ApplyAspectRatio(ratio, notifySession: true, force: force);
+
+        void ApplyAspectRatio(PhoneAppAspectRatio ratio, bool notifySession, bool force)
         {
             m_OnFocus?.Invoke(this);
-            if (m_Landscape == landscape)
+            if (!force && !PhoneAppsRules.IsAspectSupported(ratio, m_SupportedAspectMask))
                 return;
-            m_Landscape = landscape;
+            if (!force && m_AspectRatio == ratio)
+                return;
+            m_AspectRatio = ratio;
+            m_Landscape = PhoneAppsRules.IsLandscapeAspect(ratio);
             ApplyOrientationLayout();
 #if UNITY_ANDROID && !UNITY_EDITOR
-            m_Session?.Call("setLandscape", m_Landscape);
+            if (notifySession)
+                m_Session?.Call("setAspectRatio", (int)ratio);
 #else
-            var dims = PhoneAppsRules.DisplaySize(m_Landscape);
+            var dims = PhoneAppsRules.DisplaySize(ratio);
             AllocateTextures(dims.x, dims.y);
 #endif
-            Debug.Log($"[PhoneApps] Rotated {m_PackageName} -> {(m_Landscape ? "Orizzontale" : "Verticale")}");
+            Debug.Log($"[PhoneApps] Switched {m_PackageName} -> {PhoneAppsRules.AspectLabel(ratio)}");
         }
+
+        public void ToggleOrientation() => CycleAspectRatio();
+
+        public void SetOrientation(bool landscape, bool force = false) =>
+            SetAspectRatio(landscape ? PhoneAppAspectRatio.Ratio16x9 : PhoneAppAspectRatio.Ratio9x16, force);
 
         public void SendVrCardboardTriggerTap() => HandleSurfaceClick(PhoneAppsRules.VrFullscreenTapPoint);
 
@@ -380,6 +483,21 @@ namespace CardboardXR.Demos.PhoneApps
 #endif
         }
 
+        public void OpenNotification(string notificationKey)
+        {
+            m_OnFocus?.Invoke(this);
+            if (string.IsNullOrEmpty(notificationKey))
+            {
+                Relaunch();
+                return;
+            }
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_Session?.Call("openNotification", notificationKey);
+#else
+            Debug.Log($"[PhoneApps] Open notification deep-link (Editor preview): {m_PackageName} key={notificationKey}");
+#endif
+        }
+
         public void TypeText(string text, bool submit)
         {
             m_OnFocus?.Invoke(this);
@@ -388,13 +506,13 @@ namespace CardboardXR.Demos.PhoneApps
 #endif
         }
 
-        void OnKeyboardClicked()
+        void OnCinemaClicked()
         {
             m_OnFocus?.Invoke(this);
-#if UNITY_ANDROID && !UNITY_EDITOR
-            m_Session?.Call("hideSystemKeyboard");
-#endif
-            m_OnToggleKeyboard?.Invoke();
+            var head = m_HeadProvider?.Invoke();
+            CinemaModeController.Toggle(m_Panel, head);
+            if (m_CinemaButton != null)
+                m_CinemaButton.Selected = CinemaModeController.IsCinemaPanel(m_Panel);
         }
 
         public bool TryHandleWatchScroll(float rotarySteps)
@@ -451,11 +569,13 @@ namespace CardboardXR.Demos.PhoneApps
 #endif
         }
 
-        public void PlaceAtYaw(Transform head, float yawDegrees)
+        public void PlaceAtYaw(Transform head, float yawDegrees, float? distanceOverride = null)
         {
             if (head == null)
                 return;
-            WorldUi.PlaceInFront(m_Panel, head, m_Distance, 3f, yawDegrees);
+            if (distanceOverride.HasValue)
+                m_Distance = distanceOverride.Value;
+            WorldUi.PlaceInFront(m_Panel, head, m_Distance, 2f, yawDegrees);
         }
 
         public void DisposeSession()
@@ -489,8 +609,8 @@ namespace CardboardXR.Demos.PhoneApps
         void OnDestroy()
         {
             DisposeSession();
-            if (m_Texture != null)
-                Destroy(m_Texture);
+            ReleaseTexture(m_Texture);
+            m_Texture = null;
         }
     }
 

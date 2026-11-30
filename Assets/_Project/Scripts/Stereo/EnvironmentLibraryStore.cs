@@ -26,6 +26,8 @@ namespace CardboardXR.Stereo
     {
         public const string ProceduralCinemaId = "__procedural_cinema__";
         const string k_PrefsKey = "CardboardXR.PolyHavenEnvironments";
+        const string k_CinemaHiddenPrefsKey = "CardboardXR.CinemaHidden";
+        const string k_CinemaOrderPrefsKey = "CardboardXR.CinemaOrderIndex";
 
         static readonly SavedEnvironment[] k_DefaultStarters =
         {
@@ -96,8 +98,25 @@ namespace CardboardXR.Stereo
             IsProceduralCinema = true,
         };
 
+        static SavedEnvironment[] s_BuiltInCatalog;
+        public static IReadOnlyList<SavedEnvironment> BuiltInCatalog
+        {
+            get
+            {
+                if (s_BuiltInCatalog == null)
+                {
+                    s_BuiltInCatalog = new SavedEnvironment[k_DefaultStarters.Length + 1];
+                    for (var i = 0; i < k_DefaultStarters.Length; i++)
+                        s_BuiltInCatalog[i] = k_DefaultStarters[i];
+                    s_BuiltInCatalog[k_DefaultStarters.Length] = k_CinemaEntry;
+                }
+                return s_BuiltInCatalog;
+            }
+        }
+
         static readonly List<SavedEnvironment> s_Entries = new();
         static bool s_Loaded;
+        static bool s_CinemaHidden;
 
         public static event Action Changed;
 
@@ -185,7 +204,7 @@ namespace CardboardXR.Stereo
 
         public static bool Remove(string id, bool deleteCachedFiles = true)
         {
-            if (string.IsNullOrWhiteSpace(id) || id == ProceduralCinemaId)
+            if (string.IsNullOrWhiteSpace(id))
                 return false;
             EnsureLoaded();
 
@@ -193,6 +212,15 @@ namespace CardboardXR.Stereo
             if (idx < 0)
                 return false;
             s_Entries.RemoveAt(idx);
+            if (id == ProceduralCinemaId)
+            {
+                s_CinemaHidden = true;
+                PlayerPrefs.SetInt(k_CinemaHiddenPrefsKey, 1);
+                PlayerPrefs.DeleteKey(k_CinemaOrderPrefsKey);
+                PlayerPrefs.Save();
+                Changed?.Invoke();
+                return true;
+            }
             Save();
 
             if (deleteCachedFiles)
@@ -205,11 +233,98 @@ namespace CardboardXR.Stereo
             return true;
         }
 
+        public static bool RestoreBuiltIn(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+                return false;
+            EnsureLoaded();
+            if (IndexOfId(id) >= 0)
+                return false;
+
+            if (id == ProceduralCinemaId)
+            {
+                s_CinemaHidden = false;
+                PlayerPrefs.DeleteKey(k_CinemaHiddenPrefsKey);
+                PlayerPrefs.Save();
+                s_Entries.Add(k_CinemaEntry);
+                SaveCinemaOrderIndex();
+                Changed?.Invoke();
+                return true;
+            }
+
+            for (var i = 0; i < k_DefaultStarters.Length; i++)
+            {
+                if (k_DefaultStarters[i].Id == id)
+                {
+                    s_Entries.Add(k_DefaultStarters[i]);
+                    Save();
+                    Changed?.Invoke();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool ReorderByIds(IReadOnlyList<string> orderedIds)
+        {
+            if (orderedIds == null || orderedIds.Count == 0)
+                return false;
+            EnsureLoaded();
+
+            var reordered = new List<SavedEnvironment>(s_Entries.Count);
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < orderedIds.Count; i++)
+            {
+                var id = orderedIds[i];
+                if (string.IsNullOrWhiteSpace(id) || !used.Add(id))
+                    continue;
+                var idx = IndexOfId(id);
+                if (idx >= 0)
+                    reordered.Add(s_Entries[idx]);
+            }
+            for (var i = 0; i < s_Entries.Count; i++)
+            {
+                if (used.Add(s_Entries[i].Id))
+                    reordered.Add(s_Entries[i]);
+            }
+
+            var changed = reordered.Count != s_Entries.Count;
+            if (!changed)
+            {
+                for (var i = 0; i < s_Entries.Count; i++)
+                {
+                    if (!string.Equals(s_Entries[i].Id, reordered[i].Id, StringComparison.Ordinal))
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!changed)
+                return false;
+
+            s_Entries.Clear();
+            s_Entries.AddRange(reordered);
+            Save();
+            Changed?.Invoke();
+            return true;
+        }
+
+        public static void ReloadForTests()
+        {
+            s_Loaded = false;
+            s_CinemaHidden = false;
+            s_Entries.Clear();
+        }
+
         public static void ResetToDefaults()
         {
             s_Entries.Clear();
             s_Entries.AddRange(k_DefaultStarters);
             s_Entries.Add(k_CinemaEntry);
+            s_CinemaHidden = false;
+            PlayerPrefs.DeleteKey(k_CinemaHiddenPrefsKey);
+            PlayerPrefs.DeleteKey(k_CinemaOrderPrefsKey);
             s_Loaded = true;
             Save();
             Changed?.Invoke();
@@ -298,6 +413,7 @@ namespace CardboardXR.Stereo
                 return;
             s_Loaded = true;
             s_Entries.Clear();
+            s_CinemaHidden = PlayerPrefs.GetInt(k_CinemaHiddenPrefsKey, 0) != 0;
             if (PlayerPrefs.HasKey(k_PrefsKey))
             {
                 var parsed = Deserialize(PlayerPrefs.GetString(k_PrefsKey, ""));
@@ -307,12 +423,29 @@ namespace CardboardXR.Stereo
             {
                 s_Entries.AddRange(k_DefaultStarters);
             }
-            s_Entries.Add(k_CinemaEntry);
+            if (!s_CinemaHidden && IndexOfId(ProceduralCinemaId) < 0)
+            {
+                var savedIdx = PlayerPrefs.GetInt(k_CinemaOrderPrefsKey, -1);
+                if (savedIdx >= 0 && savedIdx <= s_Entries.Count)
+                    s_Entries.Insert(savedIdx, k_CinemaEntry);
+                else
+                    s_Entries.Add(k_CinemaEntry);
+            }
+        }
+
+        static void SaveCinemaOrderIndex()
+        {
+            var cinemaIdx = IndexOfId(ProceduralCinemaId);
+            if (cinemaIdx >= 0)
+                PlayerPrefs.SetInt(k_CinemaOrderPrefsKey, cinemaIdx);
+            else
+                PlayerPrefs.DeleteKey(k_CinemaOrderPrefsKey);
         }
 
         static void Save()
         {
             PlayerPrefs.SetString(k_PrefsKey, Serialize(s_Entries));
+            SaveCinemaOrderIndex();
             PlayerPrefs.Save();
         }
 

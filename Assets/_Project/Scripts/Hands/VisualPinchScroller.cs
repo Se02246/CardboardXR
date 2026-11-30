@@ -25,6 +25,7 @@ namespace CardboardXR.Hands
     {
         const float k_MinTouchSlopDp = 38f;
         const float k_MaxTouchSlopDp = 56f;
+        const float k_PointerTouchSlopDp = 16f;
         const float k_TouchSlopWidthFrac = 0.075f;
         const float k_DragGain = 1.5f;
         const float k_MomentumDecay = 6.5f;
@@ -34,6 +35,7 @@ namespace CardboardXR.Hands
 
         static bool s_Active;
         static bool s_Dragging;
+        static bool s_UsePointerRay;
         static GazePointer s_Gaze;
         static GameObject s_StartTarget;
         static Vector3 s_StartWorldPoint;
@@ -54,6 +56,7 @@ namespace CardboardXR.Hands
 
         public static bool IsActive => s_Active;
         public static bool IsDragging => s_Dragging;
+        public static bool IsPointerDragActive => s_Active && s_UsePointerRay;
         public static bool IsPinchHeld { get; private set; }
 
         public static void SyncPinchRay(Ray ray)
@@ -150,17 +153,41 @@ namespace CardboardXR.Hands
             return new Ray(s_StartAimRay.origin, turn * s_StartAimRay.direction);
         }
 
+        static bool ShouldSkipButtonTarget(GameObject gazeTarget, bool gazeIsButton)
+        {
+            if (!gazeIsButton || gazeTarget == null)
+                return false;
+            var m3Button = gazeTarget.GetComponentInParent<M3Button>();
+            return m3Button != null && m3Button.ButtonVariant != M3Button.Variant.ListItem;
+        }
+
+        static void BeginSession(GazePointer gaze, GameObject gazeTarget, Ray aim, Vector3 startPinchDir,
+            IVisualScrollTarget custom, ScrollRect rect, RectTransform surfaceRect, Vector2 localPoint,
+            bool usePointerRay, float slopDp)
+        {
+            s_Active = true;
+            s_Dragging = false;
+            s_UsePointerRay = usePointerRay;
+            s_Gaze = gaze;
+            s_StartTarget = gazeTarget;
+            s_StartWorldPoint = gaze.PointerRay.GetPoint(gaze.TargetDistance);
+            s_StartTime = Time.unscaledTime;
+            s_TouchSlopDp = slopDp;
+            s_ScrollTarget = custom;
+            s_ScrollRect = rect;
+            s_SurfaceRect = surfaceRect;
+            s_StartAimRay = aim;
+            s_StartPinchDir = startPinchDir;
+            s_AnchorLocal = localPoint;
+            s_LastLocal = localPoint;
+            s_LocalVelocity = Vector2.zero;
+            s_LocalMomentum = Vector2.zero;
+        }
+
         public static bool TryBegin(PinchSource source, GazePointer gaze, GameObject gazeTarget, bool gazeIsButton = false)
         {
-            if (source == PinchSource.Watch || gaze == null || !s_HasPinchRay)
+            if (source == PinchSource.Watch || gaze == null || !s_HasPinchRay || ShouldSkipButtonTarget(gazeTarget, gazeIsButton))
                 return false;
-
-            if (gazeIsButton && gazeTarget != null)
-            {
-                var m3Button = gazeTarget.GetComponentInParent<M3Button>();
-                if (m3Button != null && m3Button.ButtonVariant != M3Button.Variant.ListItem)
-                    return false;
-            }
 
             Ray aim;
             if (TryFindGazeSurface(gaze.PointerRay, gazeTarget, out var custom, out var rect, out var surfaceRect, out var localPoint))
@@ -177,23 +204,95 @@ namespace CardboardXR.Hands
                 return false;
             }
 
-            s_Active = true;
-            s_Dragging = false;
-            s_Gaze = gaze;
-            s_StartTarget = gazeTarget;
-            s_StartWorldPoint = gaze.PointerRay.GetPoint(gaze.TargetDistance);
-            s_StartTime = Time.unscaledTime;
-            s_TouchSlopDp = Mathf.Clamp(surfaceRect.rect.width * k_TouchSlopWidthFrac, k_MinTouchSlopDp, k_MaxTouchSlopDp);
-            s_ScrollTarget = custom;
-            s_ScrollRect = rect;
-            s_SurfaceRect = surfaceRect;
-            s_StartAimRay = aim;
-            s_StartPinchDir = s_PinchRay.direction;
-            s_AnchorLocal = localPoint;
-            s_LastLocal = localPoint;
-            s_LocalVelocity = Vector2.zero;
-            s_LocalMomentum = Vector2.zero;
+            var slop = Mathf.Clamp(surfaceRect.rect.width * k_TouchSlopWidthFrac, k_MinTouchSlopDp, k_MaxTouchSlopDp);
+            BeginSession(gaze, gazeTarget, aim, s_PinchRay.direction, custom, rect, surfaceRect, localPoint,
+                usePointerRay: false, slopDp: slop);
             return true;
+        }
+
+        public static bool TryBeginPointerRay(GazePointer gaze, GameObject gazeTarget, bool gazeIsButton = false)
+        {
+            if (gaze == null || ShouldSkipButtonTarget(gazeTarget, gazeIsButton))
+                return false;
+
+            if (!TryFindGazeSurface(gaze.PointerRay, gazeTarget, out var custom, out var rect, out var surfaceRect, out var localPoint))
+                return false;
+
+            BeginSession(gaze, gazeTarget, gaze.PointerRay, gaze.PointerRay.direction, custom, rect, surfaceRect, localPoint,
+                usePointerRay: true, slopDp: k_PointerTouchSlopDp);
+            return true;
+        }
+
+        public static void UpdatePointerDrag(Ray pointerRay, bool held, float dt)
+        {
+            if (!s_Active || !s_UsePointerRay)
+                return;
+            if (!held)
+            {
+                End();
+                return;
+            }
+            if (s_SurfaceRect == null || !s_SurfaceRect.gameObject.activeInHierarchy)
+            {
+                End(cancelled: true, suppressClick: true);
+                return;
+            }
+            StepDragSurface(pointerRay, dt);
+        }
+
+        static void StepDragSurface(Ray currentRay, float dt)
+        {
+            if (!TryProjectOntoRect(currentRay, s_SurfaceRect, out var local2D))
+                return;
+
+            if (!s_Dragging)
+            {
+                if (Vector2.Distance(local2D, s_AnchorLocal) >= s_TouchSlopDp)
+                {
+                    s_Dragging = true;
+                    var initialDelta = local2D - s_AnchorLocal;
+                    if (s_ScrollTarget != null)
+                    {
+                        if (IsValidTarget(s_ScrollTarget))
+                        {
+                            s_ScrollTarget.OnVisualTouchBegin(s_AnchorLocal);
+                            s_ScrollTarget.OnVisualTouchMove(local2D, initialDelta);
+                        }
+                    }
+                    else
+                    {
+                        ApplyScrollRectDelta(initialDelta);
+                    }
+                    s_LastLocal = local2D;
+                    if (dt > 0.001f)
+                        s_LocalVelocity = initialDelta / Mathf.Max(dt, 0.008f);
+                }
+                return;
+            }
+
+            var delta = local2D - s_LastLocal;
+            s_LastLocal = local2D;
+            if (delta.sqrMagnitude > 1e-6f)
+            {
+                if (s_ScrollTarget != null)
+                {
+                    if (IsValidTarget(s_ScrollTarget))
+                        s_ScrollTarget.OnVisualTouchMove(local2D, delta);
+                }
+                else
+                {
+                    ApplyScrollRectDelta(delta);
+                }
+                if (dt > 0.001f)
+                {
+                    var instVel = delta / Mathf.Max(dt, 0.005f);
+                    s_LocalVelocity = Vector2.Lerp(s_LocalVelocity, instVel, 1f - Mathf.Exp(-dt * 14f));
+                }
+            }
+            else if (dt > 0f)
+            {
+                s_LocalVelocity = Vector2.Lerp(s_LocalVelocity, Vector2.zero, 1f - Mathf.Exp(-dt * 12f));
+            }
         }
 
         public static void UpdateHand(Ray pinchRay, bool hasPinchRay, bool pinchHeld, float dt)
@@ -208,6 +307,9 @@ namespace CardboardXR.Hands
                 s_HasPinchRay = false;
             }
             IsPinchHeld = pinchHeld;
+
+            if (s_Active && s_UsePointerRay)
+                return;
 
             if (s_Active)
             {
@@ -224,57 +326,7 @@ namespace CardboardXR.Hands
                 if (!hasPinchRay)
                     return;
 
-                if (!TryProjectOntoRect(DragRay(pinchRay), s_SurfaceRect, out var local2D))
-                    return;
-
-                if (!s_Dragging)
-                {
-                    if (Vector2.Distance(local2D, s_AnchorLocal) >= s_TouchSlopDp)
-                    {
-                        s_Dragging = true;
-                        var initialDelta = local2D - s_AnchorLocal;
-                        if (s_ScrollTarget != null)
-                        {
-                            if (IsValidTarget(s_ScrollTarget))
-                            {
-                                s_ScrollTarget.OnVisualTouchBegin(s_AnchorLocal);
-                                s_ScrollTarget.OnVisualTouchMove(local2D, initialDelta);
-                            }
-                        }
-                        else
-                        {
-                            ApplyScrollRectDelta(initialDelta);
-                        }
-                        s_LastLocal = local2D;
-                        if (dt > 0.001f)
-                            s_LocalVelocity = initialDelta / Mathf.Max(dt, 0.008f);
-                    }
-                    return;
-                }
-
-                var delta = local2D - s_LastLocal;
-                s_LastLocal = local2D;
-                if (delta.sqrMagnitude > 1e-6f)
-                {
-                    if (s_ScrollTarget != null)
-                    {
-                        if (IsValidTarget(s_ScrollTarget))
-                            s_ScrollTarget.OnVisualTouchMove(local2D, delta);
-                    }
-                    else
-                    {
-                        ApplyScrollRectDelta(delta);
-                    }
-                    if (dt > 0.001f)
-                    {
-                        var instVel = delta / Mathf.Max(dt, 0.005f);
-                        s_LocalVelocity = Vector2.Lerp(s_LocalVelocity, instVel, 1f - Mathf.Exp(-dt * 14f));
-                    }
-                }
-                else if (dt > 0f)
-                {
-                    s_LocalVelocity = Vector2.Lerp(s_LocalVelocity, Vector2.zero, 1f - Mathf.Exp(-dt * 12f));
-                }
+                StepDragSurface(DragRay(pinchRay), dt);
                 return;
             }
 
@@ -305,6 +357,7 @@ namespace CardboardXR.Hands
 
             s_Active = false;
             s_Dragging = false;
+            s_UsePointerRay = false;
             s_Gaze = null;
             s_StartTarget = null;
             s_SurfaceRect = null;
@@ -338,6 +391,7 @@ namespace CardboardXR.Hands
         {
             s_Active = false;
             s_Dragging = false;
+            s_UsePointerRay = false;
             s_HasPinchRay = false;
             s_StartAimRay = default;
             s_StartPinchDir = Vector3.forward;

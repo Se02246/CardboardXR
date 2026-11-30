@@ -18,8 +18,61 @@ namespace CardboardXR.Stereo
     {
         const string k_EnvIndexPrefKey = "CardboardXR.EnvironmentIndex";
         const string k_EnvIdPrefKey = "CardboardXR.EnvironmentId";
+        const string k_CinemaColorPrefKey = "CardboardXR.CinemaColorIndex";
         const float k_DomeRadius = 60f;
         const float k_TransitionGlow = 0.42f;
+
+        public readonly struct CinemaColorPreset
+        {
+            public readonly string Id;
+            public readonly string Name;
+            public readonly Color SwatchColor;
+            public readonly Color FloorColor;
+            public readonly Color ZenithColor;
+            public readonly Color HorizonColor;
+
+            public CinemaColorPreset(string id, string name, Color swatchColor,
+                Color floorColor, Color zenithColor, Color horizonColor)
+            {
+                Id = id;
+                Name = name;
+                SwatchColor = swatchColor;
+                FloorColor = floorColor;
+                ZenithColor = zenithColor;
+                HorizonColor = horizonColor;
+            }
+        }
+
+        // 13 distinct color themes (arranged 4-5-4 in the Cinema color picker honeycomb).
+        public static readonly CinemaColorPreset[] CinemaColorPresets =
+        {
+            new("black", "Nero", new Color(0.08f, 0.09f, 0.11f, 0.96f),
+                new Color(0.004f, 0.004f, 0.006f, 1f), new Color(0.010f, 0.012f, 0.018f, 1f), new Color(0.012f, 0.014f, 0.022f, 1f)),
+            new("midnight", "Blu Notte", new Color(0.11f, 0.18f, 0.36f, 0.96f),
+                new Color(0.015f, 0.022f, 0.048f, 1f), new Color(0.028f, 0.042f, 0.092f, 1f), new Color(0.020f, 0.045f, 0.110f, 1f)),
+            new("crimson", "Rosso", new Color(0.68f, 0.14f, 0.20f, 0.96f),
+                new Color(0.090f, 0.016f, 0.024f, 1f), new Color(0.165f, 0.026f, 0.042f, 1f), new Color(0.120f, 0.022f, 0.036f, 1f)),
+            new("amethyst", "Viola", new Color(0.45f, 0.22f, 0.68f, 0.96f),
+                new Color(0.058f, 0.024f, 0.105f, 1f), new Color(0.110f, 0.045f, 0.195f, 1f), new Color(0.085f, 0.040f, 0.145f, 1f)),
+            new("ocean", "Blu Oceano", new Color(0.13f, 0.42f, 0.78f, 0.96f),
+                new Color(0.018f, 0.056f, 0.135f, 1f), new Color(0.034f, 0.105f, 0.235f, 1f), new Color(0.028f, 0.090f, 0.180f, 1f)),
+            new("emerald", "Smeraldo", new Color(0.10f, 0.56f, 0.38f, 0.96f),
+                new Color(0.014f, 0.085f, 0.054f, 1f), new Color(0.025f, 0.145f, 0.092f, 1f), new Color(0.020f, 0.115f, 0.075f, 1f)),
+            new("teal", "Turchese", new Color(0.09f, 0.58f, 0.64f, 0.96f),
+                new Color(0.014f, 0.088f, 0.105f, 1f), new Color(0.024f, 0.148f, 0.175f, 1f), new Color(0.022f, 0.120f, 0.140f, 1f)),
+            new("gold", "Oro", new Color(0.76f, 0.55f, 0.14f, 0.96f),
+                new Color(0.105f, 0.070f, 0.016f, 1f), new Color(0.185f, 0.125f, 0.026f, 1f), new Color(0.145f, 0.098f, 0.022f, 1f)),
+            new("sunset", "Tramonto", new Color(0.84f, 0.37f, 0.16f, 0.96f),
+                new Color(0.120f, 0.044f, 0.018f, 1f), new Color(0.205f, 0.078f, 0.032f, 1f), new Color(0.165f, 0.062f, 0.024f, 1f)),
+            new("magenta", "Fucsia", new Color(0.76f, 0.18f, 0.54f, 0.96f),
+                new Color(0.105f, 0.020f, 0.072f, 1f), new Color(0.185f, 0.036f, 0.128f, 1f), new Color(0.145f, 0.028f, 0.095f, 1f)),
+            new("forest", "Verde Bosco", new Color(0.18f, 0.42f, 0.22f, 0.96f),
+                new Color(0.024f, 0.068f, 0.032f, 1f), new Color(0.045f, 0.118f, 0.056f, 1f), new Color(0.036f, 0.095f, 0.045f, 1f)),
+            new("slate", "Ardesia", new Color(0.32f, 0.37f, 0.44f, 0.96f),
+                new Color(0.052f, 0.062f, 0.078f, 1f), new Color(0.095f, 0.112f, 0.138f, 1f), new Color(0.070f, 0.085f, 0.105f, 1f)),
+            new("pearl", "Bianco Perla", new Color(0.86f, 0.88f, 0.92f, 0.96f),
+                new Color(0.260f, 0.270f, 0.295f, 1f), new Color(0.390f, 0.405f, 0.440f, 1f), new Color(0.140f, 0.150f, 0.175f, 1f)),
+        };
 
         public const float k_EnterDurationSeconds = 0.85f;
         public const float k_ExitDurationSeconds = 0.70f;
@@ -29,6 +82,12 @@ namespace CardboardXR.Stereo
         static readonly int k_FromMapId = Shader.PropertyToID("_FromMap");
         static readonly int k_UseProceduralId = Shader.PropertyToID("_UseProcedural");
         static readonly int k_FromProceduralId = Shader.PropertyToID("_FromProcedural");
+        static readonly int k_CinemaFloorColorId = Shader.PropertyToID("_CinemaFloorColor");
+        static readonly int k_CinemaZenithColorId = Shader.PropertyToID("_CinemaZenithColor");
+        static readonly int k_CinemaHorizonColorId = Shader.PropertyToID("_CinemaHorizonColor");
+        static readonly int k_FromCinemaFloorColorId = Shader.PropertyToID("_FromCinemaFloorColor");
+        static readonly int k_FromCinemaZenithColorId = Shader.PropertyToID("_FromCinemaZenithColor");
+        static readonly int k_FromCinemaHorizonColorId = Shader.PropertyToID("_FromCinemaHorizonColor");
         static readonly int k_ExposureId = Shader.PropertyToID("_Exposure");
         static readonly int k_ImmersionId = Shader.PropertyToID("_Immersion");
         static readonly int k_RevealDirectionId = Shader.PropertyToID("_RevealDirection");
@@ -36,6 +95,7 @@ namespace CardboardXR.Stereo
         static readonly int k_CrossfadeId = Shader.PropertyToID("_Crossfade");
         static readonly int k_CrossfadeOriginDirId = Shader.PropertyToID("_CrossfadeOriginDir");
         static readonly int k_TransitionGlowId = Shader.PropertyToID("_TransitionGlow");
+        static readonly int k_FocusDimAmountId = Shader.PropertyToID("_FocusDimAmount");
 
         [SerializeField] HeadPoseFusion m_Fusion;
         [SerializeField] PassthroughController m_Passthrough;
@@ -44,6 +104,43 @@ namespace CardboardXR.Stereo
         [SerializeField] M3Button m_NextButton;
 
         static EnvironmentManager s_Instance;
+        static int? s_CinemaColorIndex;
+
+        public static int CinemaColorCount => CinemaColorPresets.Length;
+
+        public static int CurrentCinemaColorIndex
+        {
+            get
+            {
+                if (!s_CinemaColorIndex.HasValue)
+                    s_CinemaColorIndex = Mathf.Clamp(PlayerPrefs.GetInt(k_CinemaColorPrefKey, 1), 0, CinemaColorPresets.Length - 1);
+                return s_CinemaColorIndex.Value;
+            }
+        }
+
+        public static CinemaColorPreset GetCinemaColorPreset(int index) =>
+            CinemaColorPresets[Mathf.Clamp(index, 0, CinemaColorPresets.Length - 1)];
+
+        public static void SetCinemaColorGlobal(int colorIndex)
+        {
+            if (s_Instance != null)
+            {
+                s_Instance.SetCinemaColor(colorIndex);
+                return;
+            }
+            var clamped = Mathf.Clamp(colorIndex, 0, CinemaColorPresets.Length - 1);
+            s_CinemaColorIndex = clamped;
+            PlayerPrefs.SetInt(k_CinemaColorPrefKey, clamped);
+            PlayerPrefs.Save();
+        }
+
+        public static void SelectCinemaWithColorGlobal(int envIndex, int colorIndex, bool immediate = false)
+        {
+            if (s_Instance != null)
+                s_Instance.SelectCinemaWithColor(envIndex, colorIndex, immediate);
+            else
+                SetCinemaColorGlobal(colorIndex);
+        }
 
         GameObject m_Dome;
         Material m_Material;
@@ -137,7 +234,7 @@ namespace CardboardXR.Stereo
                 if (m_NextButton.IconGraphic != null)
                     m_NextButton.IconGraphic.text = M3Icons.Glyph("view_in_ar");
                 if (m_NextButton.Label != null)
-                    m_NextButton.Label.text = "Esci";
+                    M3LocalizedText.Bind(m_NextButton.Label, "Esci");
             }
             if (m_Initialized)
                 return;
@@ -225,7 +322,122 @@ namespace CardboardXR.Stereo
             renderer.sharedMaterial = m_Material;
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             renderer.receiveShadows = false;
+            ApplyCinemaColorUniforms(syncFromColor: true);
             m_Dome.SetActive(false);
+        }
+
+        void ApplyCinemaColorUniforms(bool syncFromColor)
+        {
+            if (m_Material == null)
+                return;
+            var preset = GetCinemaColorPreset(CurrentCinemaColorIndex);
+            m_Material.SetColor(k_CinemaFloorColorId, preset.FloorColor);
+            m_Material.SetColor(k_CinemaZenithColorId, preset.ZenithColor);
+            m_Material.SetColor(k_CinemaHorizonColorId, preset.HorizonColor);
+            if (syncFromColor)
+            {
+                m_Material.SetColor(k_FromCinemaFloorColorId, preset.FloorColor);
+                m_Material.SetColor(k_FromCinemaZenithColorId, preset.ZenithColor);
+                m_Material.SetColor(k_FromCinemaHorizonColorId, preset.HorizonColor);
+            }
+        }
+
+        public void SetCinemaColor(int colorIndex)
+        {
+            EnsureInitialized();
+            var prevPreset = GetCinemaColorPreset(CurrentCinemaColorIndex);
+            var clamped = Mathf.Clamp(colorIndex, 0, CinemaColorPresets.Length - 1);
+            var changed = clamped != CurrentCinemaColorIndex;
+            s_CinemaColorIndex = clamped;
+            PlayerPrefs.SetInt(k_CinemaColorPrefKey, clamped);
+            PlayerPrefs.Save();
+
+            if (m_Material != null)
+            {
+                m_Material.SetColor(k_FromCinemaFloorColorId, prevPreset.FloorColor);
+                m_Material.SetColor(k_FromCinemaZenithColorId, prevPreset.ZenithColor);
+                m_Material.SetColor(k_FromCinemaHorizonColorId, prevPreset.HorizonColor);
+                ApplyCinemaColorUniforms(syncFromColor: !m_Isolated || !m_ActiveProcedural || !changed);
+            }
+        }
+
+        public void SelectCinemaWithColor(int envIndex, int colorIndex, bool immediate = false)
+        {
+            EnsureInitialized();
+            var prevIndex = CurrentCinemaColorIndex;
+            var clampedColor = Mathf.Clamp(colorIndex, 0, CinemaColorPresets.Length - 1);
+            var colorChanged = clampedColor != prevIndex;
+            var targetEnvIdx = envIndex >= 0
+                ? envIndex
+                : EnvironmentLibraryStore.IndexOfId(EnvironmentLibraryStore.ProceduralCinemaId);
+
+            SetCinemaColor(clampedColor);
+
+            if (immediate)
+            {
+                var count = Mathf.Max(1, EnvironmentLibraryStore.Count);
+                var clampedEnv = Mathf.Clamp(targetEnvIdx, 0, count - 1);
+                var entry = EnvironmentLibraryStore.Get(clampedEnv);
+                m_Index = clampedEnv;
+                PlayerPrefs.SetInt(k_EnvIndexPrefKey, m_Index);
+                PlayerPrefs.SetString(k_EnvIdPrefKey, entry.Id ?? "");
+                PlayerPrefs.Save();
+
+                if (!m_Isolated)
+                {
+                    SetIsolated(true, force: true);
+                }
+                else
+                {
+                    CancelPendingLoad();
+                    m_WaitingForInitialLoad = false;
+                    m_Immersion = 1f;
+                    m_TargetImmersion = 1f;
+                    m_RevealDirection = 1f;
+                    m_Crossfade = 1f;
+                    m_CrossfadeActive = false;
+                    ApplyPresetSync(m_Index, crossfade: false);
+                    if (m_Dome != null)
+                        m_Dome.SetActive(true);
+                    if (m_Passthrough != null)
+                        m_Passthrough.SetIsolated(true);
+                    m_PassthroughIsolatedApplied = true;
+                    VirtualEnvironment.SetAllHidden(true);
+                    ApplyShaderTransitionUniforms();
+                }
+
+                EnvironmentChanged?.Invoke(entry.Title);
+                return;
+            }
+
+            if (m_Isolated && m_ActiveProcedural)
+            {
+                var count = Mathf.Max(1, EnvironmentLibraryStore.Count);
+                var clampedEnv = Mathf.Clamp(targetEnvIdx, 0, count - 1);
+                var entry = EnvironmentLibraryStore.Get(clampedEnv);
+                m_Index = clampedEnv;
+                PlayerPrefs.SetInt(k_EnvIndexPrefKey, m_Index);
+                PlayerPrefs.SetString(k_EnvIdPrefKey, entry.Id ?? "");
+                PlayerPrefs.Save();
+
+                if (colorChanged && m_Material != null && m_Dome != null && m_Dome.activeSelf && m_Immersion > 0.01f)
+                {
+                    m_FromTexture = null;
+                    m_FromProcedural = true;
+                    m_Material.SetTexture(k_FromMapId, null);
+                    m_Material.SetFloat(k_FromProceduralId, 1f);
+                    m_CrossfadeOriginDir = CurrentHeadForward();
+                    m_Crossfade = 0f;
+                    m_CrossfadeActive = true;
+                    ApplyShaderTransitionUniforms();
+                    var envSoundPos = (m_Fusion != null ? m_Fusion.transform.position : Vector3.zero) + m_CrossfadeOriginDir * 1.5f;
+                    SpatialAudioEngine.PlayUiSound(SpatialUiSound.EnvironmentChange, envSoundPos);
+                }
+                EnvironmentChanged?.Invoke(entry.Title);
+                return;
+            }
+
+            SelectEnvironment(targetEnvIdx);
         }
 
         public void OpenPicker()
@@ -238,7 +450,17 @@ namespace CardboardXR.Stereo
 
         public void Toggle() => SetIsolated(!m_Isolated);
 
-        public void ExitEnvironment() => SetIsolated(false);
+        public void ExitEnvironment()
+        {
+            if (m_Isolated && SettingsPanelHub.CoolingMode && SettingsPanelHub.HasCoolingExitConfirmHandler)
+            {
+                SettingsPanelHub.RequestCoolingExitConfirm();
+                return;
+            }
+            SetIsolated(false);
+            if (m_Passthrough != null && !m_Passthrough.IsOn && !SettingsPanelHub.IsCameraPausedForExternalApp)
+                m_Passthrough.Choose(true);
+        }
 
         public static void ToggleGlobal() => s_Instance?.Toggle();
 
@@ -344,6 +566,11 @@ namespace CardboardXR.Stereo
                     }
                     ApplyShaderTransitionUniforms();
                 }
+
+                var envSoundPos = (m_Fusion != null ? m_Fusion.transform.position : Vector3.zero) + m_RevealOriginDir * 1.5f;
+                SpatialAudioEngine.PlayUiSound(
+                    isolated ? SpatialUiSound.EnvironmentEnter : SpatialUiSound.EnvironmentExit,
+                    envSoundPos);
             }
 
             Debug.Log(isolated
@@ -381,6 +608,8 @@ namespace CardboardXR.Stereo
                 m_CrossfadeOriginDir = CurrentHeadForward();
                 BeginPresetLoad(m_Index, crossfade: true);
                 ApplyShaderTransitionUniforms();
+                var envSoundPos = (m_Fusion != null ? m_Fusion.transform.position : Vector3.zero) + m_CrossfadeOriginDir * 1.5f;
+                SpatialAudioEngine.PlayUiSound(SpatialUiSound.EnvironmentChange, envSoundPos);
             }
 
             Debug.Log($"[Environment] Ambiente selezionato -> {entry.Title} ({m_Index + 1}/{count})");
@@ -742,6 +971,8 @@ namespace CardboardXR.Stereo
 
         void LateUpdate()
         {
+            if (m_Material != null)
+                m_Material.SetFloat(k_FocusDimAmountId, SpatialFocusBackdrop.Amount);
             if (m_Dome == null || !m_Dome.activeSelf || m_Fusion == null)
                 return;
             // Follow head position throughout both immersion and reveal/exit animations (never rotation).

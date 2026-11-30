@@ -42,6 +42,11 @@ namespace CardboardXR.Interaction
         float m_PressTime;
         Vector3 m_PressedLocalHit;
         bool m_HasPressedLocalHit;
+        Vector3? m_MagneticSnapWorldPoint;
+        GameObject m_DwellTarget;
+        float m_DwellElapsed;
+        float m_DwellProgress;
+        bool m_DwellFiredForTarget;
 
         public UnityEvent OnHold => m_OnHold;
 
@@ -74,8 +79,51 @@ namespace CardboardXR.Interaction
         // When true, skips physics colliders and spatial surfaces so only allowed overlay GazeCanvases interact.
         public static bool OverlayCanvasesOnly { get; set; }
 
+        public const float k_DefaultDwellSeconds = 1.15f;
+        public const float k_DwellGraceSeconds = 0.22f;
+        const string k_DwellPrefKey = "CardboardXR.DwellClick";
+
+        // Enables hands-free Dwell Timer clicking when staring steadily at an interactive button.
+        public static bool DwellClickEnabled { get; set; }
+
+        public static void SetDwellClickEnabled(bool enabled)
+        {
+            DwellClickEnabled = enabled;
+            PlayerPrefs.SetInt(k_DwellPrefKey, enabled ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+
+        public float DwellProgress => m_DwellProgress;
+        public Vector3? MagneticSnapWorldPoint => m_MagneticSnapWorldPoint;
+
         // Invoked on a gaze trigger click that landed on no UI target (used by VR SBS fullscreen for Cardboard taps).
         public static System.Action OnEmptyTriggerClick { get; set; }
+        // Broadcast whenever a click lands on empty space outside any interactive/panel surface (used to close modal overlays).
+        public static event System.Action EmptySpaceClicked;
+        // Broadcast whenever any trigger press begins (used to wake the hidden Cinema cursor on click).
+        public static event System.Action AnyTriggerDown;
+
+        public static void InvokeEmptySpaceClick() => EmptySpaceClicked?.Invoke();
+
+        void Awake()
+        {
+            DwellClickEnabled = LaunchOptions.GetInt("dwell", PlayerPrefs.GetInt(k_DwellPrefKey, 0)) != 0;
+        }
+
+        public static void StepDwellTimer(bool dwellEnabled, bool isInteractive, bool sameTarget,
+            bool alreadyFired, float dt, float dwellDuration, ref float elapsed, out float progress, out bool shouldClick)
+        {
+            if (!dwellEnabled || !isInteractive || !sameTarget || alreadyFired)
+            {
+                elapsed = 0f;
+                progress = 0f;
+                shouldClick = false;
+                return;
+            }
+            elapsed += Mathf.Max(0f, dt);
+            progress = Mathf.Clamp01((elapsed - k_DwellGraceSeconds) / Mathf.Max(0.2f, dwellDuration));
+            shouldClick = progress >= 1f;
+        }
 
         public Vector3 CursorLocalDirection =>
             !LockCursorToCenter && CursorAnglesDeg.sqrMagnitude > 1e-6f
@@ -110,27 +158,56 @@ namespace CardboardXR.Interaction
         }
 
         // Finds what the pointer aims at, sends enter and exit events when that changes, and moves the
-        // reticle onto it.
+        // smart contextual reticle onto it.
         public void UpdateGaze()
         {
             var localDir = CursorLocalDirection;
             var ray = RayOverride ?? new Ray(transform.position, transform.TransformDirection(localDir));
-            var found = Raycast(ray, out var result);
+            var found = Raycast(ray, out var result, out var snapWorldPoint);
+            m_MagneticSnapWorldPoint = snapWorldPoint;
             SetTarget(found ? result.gameObject : null, result);
             SpatialWindowAnchor.SetActiveGaze(ray, m_Target);
             TargetDistance = found ? result.distance : m_MaxDistance;
+
+            var interactive = IsInteractive(m_Target);
+            if (m_Held)
+            {
+                m_DwellElapsed = 0f;
+                m_DwellProgress = 0f;
+            }
+            else
+            {
+                var sameTarget = m_Target != null && ReferenceEquals(m_Target, m_DwellTarget);
+                if (!sameTarget)
+                {
+                    m_DwellTarget = m_Target;
+                    m_DwellFiredForTarget = false;
+                }
+                StepDwellTimer(DwellClickEnabled, interactive, sameTarget, m_DwellFiredForTarget,
+                    Time.unscaledDeltaTime, k_DefaultDwellSeconds, ref m_DwellElapsed, out m_DwellProgress, out var shouldClick);
+                if (shouldClick)
+                {
+                    m_DwellFiredForTarget = true;
+                    TriggerDown();
+                    TriggerUp();
+                }
+            }
+
             if (m_Reticle == null)
                 return;
-            // The reticle follows the gaze/watch ray, and hides while a 6DoF hand ray overrides it.
+            // The reticle follows the gaze/watch ray smoothly without teleporting off-center during magnetic snap.
             var showReticle = !RayOverride.HasValue;
             if (m_Reticle.gameObject.activeSelf != showReticle)
                 m_Reticle.gameObject.SetActive(showReticle);
-            m_Reticle.SetTarget(TargetDistance, IsInteractive(m_Target), localDir);
+            var showContextually = interactive || LockCursorToCenter || m_Reticle.Grabbing ||
+                                   m_Reticle.AlwaysVisible || SettingsPanelHub.AlwaysShowCursor || m_DwellProgress > 0.001f;
+            m_Reticle.SetTarget(TargetDistance, interactive, localDir, showContextually, m_DwellProgress);
         }
 
         // Presses the target, as the viewer's button touching the screen does.
         public void TriggerDown()
         {
+            AnyTriggerDown?.Invoke();
             if (m_Held)
                 return;
             if (TriggerInterceptor != null && TriggerInterceptor())
@@ -210,9 +287,10 @@ namespace CardboardXR.Interaction
                 }
             }
             else if (click && !m_ClickCancelled && eventData.eligibleForClick &&
-                     m_Pressed == null && m_Target == null && OnEmptyTriggerClick != null)
+                     m_Pressed == null && (m_Target == null || IsInvisibleNonInteractiveHitbox(m_Target)))
             {
-                OnEmptyTriggerClick.Invoke();
+                OnEmptyTriggerClick?.Invoke();
+                EmptySpaceClicked?.Invoke();
             }
 
             eventData.eligibleForClick = false;
@@ -252,9 +330,10 @@ namespace CardboardXR.Interaction
 
         // The nearest collider or GazeCanvas graphic along the ray, except that a real surface doesn't
         // hide a graphic or clickable object behind it.
-        bool Raycast(Ray ray, out RaycastResult result)
+        bool Raycast(Ray ray, out RaycastResult result, out Vector3? snapWorldPoint)
         {
             result = default;
+            snapWorldPoint = null;
             // How far away a graphic can be and still be hit.
             var canvasReach = m_MaxDistance;
             var hitWasRealSurface = false;
@@ -275,15 +354,16 @@ namespace CardboardXR.Interaction
             var canvases = GazeCanvas.Active;
             for (var i = 0; i < canvases.Count; i++)
             {
-                if (!canvases[i].Raycast(ray, canvasReach, out var graphic, out var distance))
+                if (!canvases[i].Raycast(ray, canvasReach, out var graphic, out var distance, out var canvasSnapPoint))
                     continue;
                 canvasReach = distance;
                 hitWasRealSurface = false;
+                snapWorldPoint = canvasSnapPoint;
                 result = new RaycastResult
                 {
                     gameObject = graphic.gameObject,
                     distance = distance,
-                    worldPosition = ray.GetPoint(distance),
+                    worldPosition = canvasSnapPoint ?? ray.GetPoint(distance),
                     worldNormal = -graphic.transform.forward,
                 };
             }
@@ -400,6 +480,18 @@ namespace CardboardXR.Interaction
             if (handler == null)
                 return false;
             return !handler.TryGetComponent<Selectable>(out var selectable) || selectable.IsInteractable();
+        }
+
+        // Transparent non-interactive hover margins (like the Dynamic Pill's expanded hitbox) catch
+        // gaze hover without representing a visible UI card, so clicking them counts as empty space.
+        static bool IsInvisibleNonInteractiveHitbox(GameObject target)
+        {
+            if (target == null)
+                return false;
+            if (ExecuteEvents.GetEventHandler<IPointerClickHandler>(target) != null ||
+                ExecuteEvents.GetEventHandler<IPointerDownHandler>(target) != null)
+                return false;
+            return target.TryGetComponent<Graphic>(out var g) && g.color.a <= 0.001f;
         }
 
         // Screen-space UI, such as the viewer setup button, takes taps before the gaze does.

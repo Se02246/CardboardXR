@@ -102,8 +102,8 @@ class PinchService : Service(), SensorEventListener {
         startInForeground()
         startedMs = SystemClock.elapsedRealtime()
         detector.sensitivity = Prefs.sensitivity(this)
-        Session.singlePinchMode = Prefs.singlePinchMode(this)
-        detector.singlePinchMode = Session.singlePinchMode
+        Session.singlePinchMode = true
+        detector.singlePinchMode = true
 
         link = PhoneLink(this)
         link.start()
@@ -151,6 +151,7 @@ class PinchService : Service(), SensorEventListener {
         sensors.unregisterListener(this)
         sensorThread?.quitSafely()
         sensorThread = null
+        Session.setVirtualHold(false)
         link.stop()
         wakeLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
@@ -193,12 +194,10 @@ class PinchService : Service(), SensorEventListener {
             }
         }
 
-        // In Double-Pinch mode on a Pixel Watch, the native system GestureInputManager handles
-        // recognition via the hardware gesture sensor. In Single-Pinch mode (or on watches without
-        // GestureInputManager), the IMU detector runs.
-        val useImu = Session.singlePinchMode || !Session.systemGestureActive
-        if (!useImu) return
-        detector.singlePinchMode = Session.singlePinchMode
+        // Single-pinch IMU detector on the wrist (suppressed while user holds the touch button).
+        if (Session.virtualHeld) return
+        Session.singlePinchMode = true
+        detector.singlePinchMode = true
         when (type) {
             Sensor.TYPE_GYROSCOPE -> detector.onGyro(v[0], v[1], v[2], event.timestamp)
             Sensor.TYPE_ACCELEROMETER -> if (detector.onAccel(v[0], v[1], v[2], event.timestamp)) onDoublePinch()

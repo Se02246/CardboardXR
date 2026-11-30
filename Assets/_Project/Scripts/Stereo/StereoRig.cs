@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 namespace CardboardXR.Stereo
 {
@@ -20,10 +21,28 @@ namespace CardboardXR.Stereo
         public const int RightEyeOnlyLayer = 28;
         // Overlay layer rendered on top of fullscreen SBS phone-app backdrops (hand contours, reticle, exit button).
         public const int FullscreenOverlayLayer = 26;
+        // Crisp foreground overlay layer kept unblurred when BackgroundBlur is active (e.g. Notification Center).
+        public const int FocusOverlayLayer = 25;
+
+        const float k_BlurDim = 0.85f;
+        public const float k_DefaultFoveaRatio = 0.52f;
+        public const float k_DefaultPeripheralScale = 0.58f;
 
         static readonly int k_SrcBlendId = Shader.PropertyToID("_SrcBlend");
         static readonly int k_DstBlendId = Shader.PropertyToID("_DstBlend");
         static readonly int k_FlipYId = Shader.PropertyToID("_FlipY");
+        static readonly int k_FoveaTexId = Shader.PropertyToID("_FoveaTex");
+        static readonly int k_FoveaRectId = Shader.PropertyToID("_FoveaRect");
+        static readonly int k_FoveaEnabledId = Shader.PropertyToID("_FoveaEnabled");
+        static readonly int k_BlurTexId = Shader.PropertyToID("_BlurTex");
+        static readonly int k_BlurAmountId = Shader.PropertyToID("_BlurAmount");
+        static readonly int k_BlurDimId = Shader.PropertyToID("_BlurDim");
+        static readonly int k_BlurStepId = Shader.PropertyToID("_BlurStep");
+        static readonly int k_NightLightAmountId = Shader.PropertyToID("_NightLightAmount");
+        static readonly int k_ChromaticAmountId = Shader.PropertyToID("_ChromaticAmount");
+        static readonly int k_ChromaticCenterId = Shader.PropertyToID("_ChromaticCenter");
+
+        public static StereoRig Instance { get; private set; }
 
         [SerializeField] ViewerParams m_Viewer = ViewerParams.CardboardV1;
         [Tooltip("Physical landscape screen size in meters. Zero uses the size the device reports.")]
@@ -36,10 +55,12 @@ namespace CardboardXR.Stereo
         [SerializeField, Range(0.25f, 2f)] float m_RenderScale = 1.10f;
         [Tooltip("Anti-aliasing samples per eye texture: 1, 2, 4 or 8. The \"msaa\" launch option overrides it.")]
         [SerializeField, Range(1, 8)] int m_Msaa = 2;
+        [Tooltip("Fixed Foveated Rendering: keeps crisp full resolution in the central optical sweet spot while downscaling peripheral edges blurred by the lenses.")]
+        [SerializeField] bool m_FixedFoveatedRendering = true;
         [SerializeField] Color m_BackgroundColor = new(0.008f, 0.009f, 0.014f);
-        [Tooltip("Android runs the display at the nearest refresh rate it supports, up to this. " +
+        [Tooltip("Android runs the display at a thermally safe capped refresh rate (60/72/90 FPS). " +
                  "The \"fps\" launch option overrides it.")]
-        [SerializeField] int m_TargetFrameRate = 120;
+        [SerializeField] int m_TargetFrameRate = 60;
         [Tooltip("Keep the CPU at most one frame ahead of the GPU: lower latency, a little less throughput.")]
         [SerializeField] bool m_LowLatency = true;
         [Tooltip("Cardboard's alignment marker: a line up from the bottom center that lines up with the middle of the viewer.")]
@@ -51,9 +72,13 @@ namespace CardboardXR.Stereo
         [SerializeField, Range(30f, 120f)] float m_MonoFieldOfView = 60f;
 
         readonly Camera[] m_EyeCameras = new Camera[2];
+        readonly Camera[] m_FoveaEyeCameras = new Camera[2];
         readonly Vector3[] m_EyeOffsets = new Vector3[2];
         bool m_MonoEyes;
         readonly RenderTexture[] m_EyeTextures = new RenderTexture[2];
+        readonly RenderTexture[] m_FoveaEyeTextures = new RenderTexture[2];
+        readonly Vector4[] m_FoveaRects = new Vector4[2];
+        float m_PeripheralScaleMultiplier = 1f;
         readonly Mesh[] m_Meshes = new Mesh[2];
         readonly Material[] m_Materials = new Material[2];
         Mesh m_MarkerMesh;
@@ -75,11 +100,94 @@ namespace CardboardXR.Stereo
         readonly Color[] m_SavedBgColors = new Color[2];
         bool m_HasSavedCameraState;
 
+        float m_BackgroundBlur;
+        float m_NightLightAmount;
+        float m_ChromaticAberrationAmount;
+        bool m_BackgroundBlurActiveState;
+        readonly Camera[] m_FocusEyeCameras = new Camera[2];
+        readonly RenderTexture[] m_FocusEyeTextures = new RenderTexture[2];
+        readonly RenderTexture[] m_BlurTempTextures = new RenderTexture[2];
+        readonly RenderTexture[] m_BlurTextures = new RenderTexture[2];
+        readonly Material[] m_FocusMaterials = new Material[2];
+        readonly GameObject[] m_FocusObjects = new GameObject[2];
+        Material m_BlurMaterial;
+        CommandBuffer m_BlurCommands;
+        readonly int[] m_BlurSavedMasks = new int[2];
+        bool m_HasBlurSavedMasks;
+        Camera m_MonoBlurCompositor;
+        Mesh m_MonoBlurQuadMesh;
+        Material m_MonoBgMaterial;
+        Material m_MonoFocusMaterial;
+        GameObject m_MonoBgObject;
+        GameObject m_MonoFocusObject;
+
         // Whether the scene is drawn once to the whole screen, instead of once per eye through the
         // viewer's lenses.
         public bool IsMono => m_Mono;
         public bool IsFullscreenBackdropActive => m_FullscreenBackdropActive;
         public Texture FullscreenBackdropTexture => m_FullscreenBackdropTexture;
+        public bool FullscreenBackdropFlipY => m_FullscreenBackdropFlipY;
+        public Color BackgroundColor => m_BackgroundColor;
+        public Camera PrimaryEyeCamera => m_EyeCameras[0];
+        public Vector3 CenterEyeLocalPosition => m_Lens != null
+            ? (m_Lens.GetEyeOffset(Eye.Left) + m_Lens.GetEyeOffset(Eye.Right)) * 0.5f
+            : Vector3.zero;
+        public float BackgroundBlur
+        {
+            get => m_BackgroundBlur;
+            set => SetBackgroundBlur(value);
+        }
+        public bool IsBackgroundBlurActive => m_BackgroundBlur > 0.001f && !m_FullscreenBackdropActive;
+        public float NightLightAmount => m_NightLightAmount;
+        public float ChromaticAberrationAmount => m_ChromaticAberrationAmount;
+
+        public void ApplyChromaticAberration(bool enabled)
+        {
+            m_ChromaticAberrationAmount = enabled && !m_Mono ? 1f : 0f;
+            for (var i = 0; i < 2; i++)
+            {
+                var center = m_Lens != null ? m_Lens.GetOpticalCenterUv((Eye)i) : new Vector2(0.5f, 0.5f);
+                var centerVec = new Vector4(center.x, center.y, 0f, 0f);
+                if (m_Materials[i] != null)
+                {
+                    m_Materials[i].SetFloat(k_ChromaticAmountId, m_ChromaticAberrationAmount);
+                    m_Materials[i].SetVector(k_ChromaticCenterId, centerVec);
+                }
+                if (m_FocusMaterials[i] != null)
+                {
+                    m_FocusMaterials[i].SetFloat(k_ChromaticAmountId, m_ChromaticAberrationAmount);
+                    m_FocusMaterials[i].SetVector(k_ChromaticCenterId, centerVec);
+                }
+            }
+            if (m_FullscreenBackdropMaterial != null)
+                m_FullscreenBackdropMaterial.SetFloat(k_ChromaticAmountId, 0f);
+            if (m_MarkerMaterial != null)
+                m_MarkerMaterial.SetFloat(k_ChromaticAmountId, 0f);
+            if (m_MonoBgMaterial != null)
+                m_MonoBgMaterial.SetFloat(k_ChromaticAmountId, 0f);
+            if (m_MonoFocusMaterial != null)
+                m_MonoFocusMaterial.SetFloat(k_ChromaticAmountId, 0f);
+        }
+
+        void OnChromaticAberrationSettingChanged(bool enabled) => ApplyChromaticAberration(enabled);
+
+        public void ApplyNightLight(float amount)
+        {
+            m_NightLightAmount = Mathf.Clamp01(amount);
+            for (var i = 0; i < 2; i++)
+            {
+                if (m_Materials[i] != null)
+                    m_Materials[i].SetFloat(k_NightLightAmountId, m_NightLightAmount);
+                if (m_FocusMaterials[i] != null)
+                    m_FocusMaterials[i].SetFloat(k_NightLightAmountId, m_NightLightAmount);
+            }
+            if (m_FullscreenBackdropMaterial != null)
+                m_FullscreenBackdropMaterial.SetFloat(k_NightLightAmountId, m_NightLightAmount);
+            if (m_MonoBgMaterial != null)
+                m_MonoBgMaterial.SetFloat(k_NightLightAmountId, m_NightLightAmount);
+            if (m_MonoFocusMaterial != null)
+                m_MonoFocusMaterial.SetFloat(k_NightLightAmountId, m_NightLightAmount);
+        }
 
         // Puts both eyes at one point, so nothing the eye cameras draw has any disparity. Passthrough
         // turns it on: its picture is one flat image shown to both eyes at a single depth, and virtual
@@ -112,6 +220,9 @@ namespace CardboardXR.Stereo
 
         void OnEnable()
         {
+            Instance = this;
+            RenderPipelineManager.endCameraRendering += OnEndCameraRendering;
+            SettingsPanelHub.ChromaticAberrationChanged += OnChromaticAberrationSettingChanged;
             var frameRate = LaunchOptions.GetInt("fps", m_TargetFrameRate);
             Application.targetFrameRate = frameRate;
             Application.runInBackground = true;
@@ -123,7 +234,14 @@ namespace CardboardXR.Stereo
             var samples = LaunchOptions.GetInt("msaa", m_Msaa);
             // A render texture takes 1, 2, 4 or 8 samples and throws on anything else.
             m_Msaa = samples >= 8 ? 8 : samples >= 4 ? 4 : samples >= 2 ? 2 : 1;
+            m_FixedFoveatedRendering = LaunchOptions.GetInt("ffr", m_FixedFoveatedRendering ? 1 : 0) != 0;
             m_Mono = LaunchOptions.GetInt("mono", m_Mono ? 1 : 0) != 0;
+            if (Application.isPlaying)
+            {
+                if (GetComponent<ThermalFramePacer>() == null)
+                    gameObject.AddComponent<ThermalFramePacer>();
+                SpatialAudioEngine.EnsureOnHead();
+            }
             // The frame-rate target doesn't switch the panel's refresh rate by itself.
             DisplayRefreshRate.Request(frameRate);
             // Measured on an iPhone 15 Pro: allowing a second queued frame changed nothing, so keep the
@@ -145,13 +263,119 @@ namespace CardboardXR.Stereo
             Rebuild();
         }
 
-        void OnDisable() => Teardown();
+        void OnDisable()
+        {
+            SettingsPanelHub.ChromaticAberrationChanged -= OnChromaticAberrationSettingChanged;
+            RenderPipelineManager.endCameraRendering -= OnEndCameraRendering;
+            if (Instance == this)
+                Instance = null;
+            Teardown();
+        }
+
+        void LateUpdate()
+        {
+            EnsureCompositorAlive();
+            var targetNight = SettingsPanelHub.NightLightEnabled ? 1f : 0f;
+            if (!Mathf.Approximately(m_NightLightAmount, targetNight))
+            {
+                var next = Mathf.MoveTowards(m_NightLightAmount, targetNight, Mathf.Max(0f, Time.unscaledDeltaTime) / 0.28f);
+                ApplyNightLight(next);
+            }
+            var targetChromatic = SettingsPanelHub.ChromaticAberrationFix && !m_Mono ? 1f : 0f;
+            if (!Mathf.Approximately(m_ChromaticAberrationAmount, targetChromatic))
+                ApplyChromaticAberration(SettingsPanelHub.ChromaticAberrationFix);
+        }
+
+        void MoveToRigScene(GameObject go)
+        {
+            if (go != null && go.transform.parent == null &&
+                gameObject.scene.IsValid() && gameObject.scene.isLoaded &&
+                go.scene != gameObject.scene)
+            {
+                SceneManager.MoveGameObjectToScene(go, gameObject.scene);
+            }
+        }
+
+        // Self-heals if an external scene unload or destruction ever removes the compositor camera.
+        public bool EnsureCompositorAlive()
+        {
+            if (!isActiveAndEnabled || m_Lens == null)
+                return false;
+            if (!m_Mono && m_DistortionShader != null && m_Compositor == null)
+            {
+                Debug.LogWarning("[Stereo] Distortion Compositor missing; rebuilding stereo rig.");
+                Rebuild();
+                return true;
+            }
+            if (m_Mono && m_EyeCameras[0] == null)
+            {
+                Debug.LogWarning("[Stereo] Mono Eye camera missing; rebuilding stereo rig.");
+                Rebuild();
+                return true;
+            }
+            return false;
+        }
+
+        public void ApplyDynamicTargetFrameRate(int fps)
+        {
+            var clamped = Mathf.Clamp(fps, 30, 120);
+            if (Application.targetFrameRate == clamped)
+                return;
+            Application.targetFrameRate = clamped;
+            DisplayRefreshRate.Request(clamped);
+        }
+
+        public void SetThermalPeripheralScale(float multiplier)
+        {
+            var clamped = Mathf.Clamp(multiplier, 0.72f, 1.0f);
+            if (Mathf.Abs(clamped - m_PeripheralScaleMultiplier) < 0.02f)
+                return;
+            m_PeripheralScaleMultiplier = clamped;
+            if (isActiveAndEnabled && m_FixedFoveatedRendering && !m_Mono)
+                Rebuild();
+        }
+
+        // Maps a central fovea tangent-FOV fraction into peripheral UV space for dual-tier FFR.
+        public static Vector4 ComputeFoveaUvTransform(Vector4 fullFovRad, float foveaRatio, out Vector4 foveaFovRad)
+        {
+            var f = Mathf.Clamp(foveaRatio, 0.30f, 0.85f);
+            var tanL = Mathf.Tan(fullFovRad.x);
+            var tanR = Mathf.Tan(fullFovRad.y);
+            var tanB = Mathf.Tan(fullFovRad.z);
+            var tanT = Mathf.Tan(fullFovRad.w);
+
+            var fTanL = tanL * f;
+            var fTanR = tanR * f;
+            var fTanB = tanB * f;
+            var fTanT = tanT * f;
+            foveaFovRad = new Vector4(Mathf.Atan(fTanL), Mathf.Atan(fTanR), Mathf.Atan(fTanB), Mathf.Atan(fTanT));
+
+            var totalU = Mathf.Max(1e-4f, tanL + tanR);
+            var totalV = Mathf.Max(1e-4f, tanB + tanT);
+            var uMin = (tanL - fTanL) / totalU;
+            var vMin = (tanB - fTanB) / totalV;
+            return new Vector4(uMin, vMin, 1f / f, 1f / f);
+        }
+
+        public static float EstimateFoveatedShadingRatio(float peripheralScale, float foveaRatio, int msaa)
+        {
+            var periph = peripheralScale * peripheralScale;
+            var fovea = foveaRatio * foveaRatio * Mathf.Max(1, msaa);
+            return (periph + fovea) / Mathf.Max(1, msaa);
+        }
+
+        public void SetBackgroundBlur(float amount)
+        {
+            m_BackgroundBlur = Mathf.Clamp01(amount);
+            ApplyBackgroundBlurState();
+        }
 
         public void SetFullscreenBackdrop(Texture texture, bool flipY = true)
         {
             m_FullscreenBackdropActive = texture != null;
             m_FullscreenBackdropTexture = texture;
             m_FullscreenBackdropFlipY = flipY;
+            ApplyBackgroundBlurState();
             ApplyFullscreenBackdropState();
             PlaceEyes();
         }
@@ -162,6 +386,7 @@ namespace CardboardXR.Stereo
             m_FullscreenBackdropTexture = null;
             m_FullscreenBackdropFlipY = false;
             ApplyFullscreenBackdropState();
+            ApplyBackgroundBlurState();
             PlaceEyes();
         }
 
@@ -213,6 +438,7 @@ namespace CardboardXR.Stereo
                 // twice. It sits midway between where the eyes would be.
                 CreateMonoEye();
                 ApplyFullscreenBackdropState();
+                ApplyBackgroundBlurState();
                 return;
             }
 
@@ -221,6 +447,7 @@ namespace CardboardXR.Stereo
             PlaceEyes();
             CreateCompositor(screenSize);
             ApplyFullscreenBackdropState();
+            ApplyBackgroundBlurState();
         }
 
         // The mono view: an ordinary perspective camera drawing straight to the screen, kept in
@@ -246,12 +473,15 @@ namespace CardboardXR.Stereo
         void CreateEye(Eye eye)
         {
             var index = (int)eye;
-            var width = Mathf.Max(16, Mathf.RoundToInt(Screen.width * 0.5f * m_RenderScale));
-            var height = Mathf.Max(16, Mathf.RoundToInt(Screen.height * m_RenderScale));
+            var periphScale = m_FixedFoveatedRendering
+                ? m_RenderScale * k_DefaultPeripheralScale * m_PeripheralScaleMultiplier
+                : m_RenderScale;
+            var width = Mathf.Max(16, Mathf.RoundToInt(Screen.width * 0.5f * periphScale));
+            var height = Mathf.Max(16, Mathf.RoundToInt(Screen.height * periphScale));
             m_EyeTextures[index] = new RenderTexture(width, height, 24)
             {
                 name = $"{eye} Eye",
-                antiAliasing = m_Msaa,
+                antiAliasing = m_FixedFoveatedRendering ? 1 : m_Msaa,
                 filterMode = FilterMode.Bilinear,
                 anisoLevel = 4,
                 wrapMode = TextureWrapMode.Clamp,
@@ -269,11 +499,46 @@ namespace CardboardXR.Stereo
             eyeCamera.nearClipPlane = m_NearClip;
             eyeCamera.farClipPlane = m_FarClip;
             eyeCamera.cullingMask &= ~(1 << CompositorLayer | 1 << (eye == Eye.Left ? RightEyeOnlyLayer : LeftEyeOnlyLayer));
-            eyeCamera.depth = -1;
+            eyeCamera.depth = -2;
             eyeCamera.targetTexture = m_EyeTextures[index];
             // Asymmetric frustum from the lens field of view; set after the clip planes.
             eyeCamera.projectionMatrix = m_Lens.GetProjectionMatrix(eye, m_NearClip, m_FarClip);
             m_EyeCameras[index] = eyeCamera;
+
+            if (m_FixedFoveatedRendering)
+            {
+                var foveaWidth = Mathf.Max(16, Mathf.RoundToInt(Screen.width * 0.5f * m_RenderScale * k_DefaultFoveaRatio));
+                var foveaHeight = Mathf.Max(16, Mathf.RoundToInt(Screen.height * m_RenderScale * k_DefaultFoveaRatio));
+                m_FoveaEyeTextures[index] = new RenderTexture(foveaWidth, foveaHeight, 24)
+                {
+                    name = $"{eye} Fovea Eye",
+                    antiAliasing = m_Msaa,
+                    filterMode = FilterMode.Bilinear,
+                    anisoLevel = 4,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+
+                var fullFov = m_Lens.GetFieldOfView(eye);
+                m_FoveaRects[index] = ComputeFoveaUvTransform(fullFov, k_DefaultFoveaRatio, out var foveaFov);
+
+                var foveaGo = new GameObject($"{eye} Fovea Eye");
+                foveaGo.transform.SetParent(transform, false);
+                foveaGo.transform.localPosition = m_EyeOffsets[index];
+                var foveaCam = foveaGo.AddComponent<Camera>();
+                foveaCam.stereoTargetEye = StereoTargetEyeMask.None;
+                foveaCam.clearFlags = CameraClearFlags.SolidColor;
+                foveaCam.backgroundColor = m_BackgroundColor;
+                foveaCam.nearClipPlane = m_NearClip;
+                foveaCam.farClipPlane = m_FarClip;
+                foveaCam.cullingMask = eyeCamera.cullingMask;
+                foveaCam.depth = -2;
+                foveaCam.targetTexture = m_FoveaEyeTextures[index];
+                foveaCam.projectionMatrix = Matrix4x4.Frustum(
+                    -Mathf.Tan(foveaFov.x) * m_NearClip, Mathf.Tan(foveaFov.y) * m_NearClip,
+                    -Mathf.Tan(foveaFov.z) * m_NearClip, Mathf.Tan(foveaFov.w) * m_NearClip,
+                    m_NearClip, m_FarClip);
+                m_FoveaEyeCameras[index] = foveaCam;
+            }
         }
 
         // Each eye at its lens offset, or both at the point between them while MonoEyes or fullscreen backdrop.
@@ -281,16 +546,28 @@ namespace CardboardXR.Stereo
         {
             var zeroParallax = m_MonoEyes || m_FullscreenBackdropActive;
             var together = (m_EyeOffsets[0] + m_EyeOffsets[1]) / 2f;
+            if (m_Mono)
+            {
+                if (m_FocusEyeCameras[0] != null && m_EyeCameras[0] != null)
+                    m_FocusEyeCameras[0].transform.localPosition = m_EyeCameras[0].transform.localPosition;
+                return;
+            }
             for (var i = 0; i < 2; i++)
             {
+                var pos = zeroParallax ? together : m_EyeOffsets[i];
                 if (m_EyeCameras[i] != null)
-                    m_EyeCameras[i].transform.localPosition = zeroParallax ? together : m_EyeOffsets[i];
+                    m_EyeCameras[i].transform.localPosition = pos;
+                if (m_FoveaEyeCameras[i] != null)
+                    m_FoveaEyeCameras[i].transform.localPosition = pos;
+                if (m_FocusEyeCameras[i] != null)
+                    m_FocusEyeCameras[i].transform.localPosition = pos;
             }
         }
 
         void CreateCompositor(Vector2 screenSize)
         {
             m_Compositor = new GameObject("Distortion Compositor") { layer = CompositorLayer };
+            MoveToRigScene(m_Compositor);
             var compositorCamera = m_Compositor.AddComponent<Camera>();
             compositorCamera.stereoTargetEye = StereoTargetEyeMask.None;
             compositorCamera.clearFlags = CameraClearFlags.SolidColor;
@@ -312,9 +589,17 @@ namespace CardboardXR.Stereo
                     name = $"{eye} Distortion",
                     mainTexture = m_EyeTextures[i],
                 };
+                if (m_FoveaEyeTextures[i] != null)
+                {
+                    m_Materials[i].SetTexture(k_FoveaTexId, m_FoveaEyeTextures[i]);
+                    m_Materials[i].SetVector(k_FoveaRectId, m_FoveaRects[i]);
+                }
                 AddCompositorMesh($"{eye} Distortion Mesh", m_Meshes[i], m_Materials[i]);
             }
 
+            SyncFoveaState();
+            ApplyNightLight(SettingsPanelHub.NightLightEnabled ? 1f : 0f);
+            ApplyChromaticAberration(SettingsPanelHub.ChromaticAberrationFix);
             if (m_AlignmentMarker)
                 CreateAlignmentMarker(screenSize);
         }
@@ -330,7 +615,7 @@ namespace CardboardXR.Stereo
             {
                 name = "Alignment Marker",
                 mainTexture = m_MarkerTexture,
-                renderQueue = (int)RenderQueue.Overlay + 1,
+                renderQueue = (int)RenderQueue.Overlay + 2,
             };
             m_MarkerObject = AddCompositorMesh("Alignment Marker", m_MarkerMesh, m_MarkerMaterial);
         }
@@ -365,6 +650,7 @@ namespace CardboardXR.Stereo
                     renderQueue = (int)RenderQueue.Overlay - 1,
                 };
                 m_FullscreenBackdropMaterial.SetFloat(k_SrcBlendId, (float)BlendMode.One);
+                m_FullscreenBackdropMaterial.SetFloat(k_NightLightAmountId, m_NightLightAmount);
                 m_FullscreenBackdropMaterial.SetFloat(k_DstBlendId, (float)BlendMode.Zero);
             }
             if (m_FullscreenBackdropObject == null)
@@ -405,6 +691,7 @@ namespace CardboardXR.Stereo
                     if (m_MonoBackdropCamera == null)
                     {
                         var camGo = new GameObject("Mono Backdrop") { layer = CompositorLayer };
+                        MoveToRigScene(camGo);
                         m_MonoBackdropCamera = camGo.AddComponent<Camera>();
                         m_MonoBackdropCamera.stereoTargetEye = StereoTargetEyeMask.None;
                         m_MonoBackdropCamera.clearFlags = CameraClearFlags.SolidColor;
@@ -493,6 +780,246 @@ namespace CardboardXR.Stereo
                         m_MarkerObject.SetActive(true);
                 }
             }
+            SyncFoveaState();
+        }
+
+        void SyncFoveaState()
+        {
+            var foveaActive = !m_Mono && m_FixedFoveatedRendering && !m_FullscreenBackdropActive;
+            for (var i = 0; i < 2; i++)
+            {
+                var ready = foveaActive && m_FoveaEyeTextures[i] != null;
+                if (m_FoveaEyeCameras[i] != null)
+                    m_FoveaEyeCameras[i].enabled = ready;
+                if (m_Materials[i] != null)
+                    m_Materials[i].SetFloat(k_FoveaEnabledId, ready ? 1f : 0f);
+            }
+        }
+
+        void ApplyBackgroundBlurState()
+        {
+            // Replaced heavy per-frame fullscreen Gaussian blur passes with zero-cost smartphone-optimized
+            // SpatialFocusBackdrop (15 cm Z-recede + 22% gentle veil on background windows & 20% gentle dim
+            // on Passthrough / EnvironmentDome), while keeping FocusOverlayLayer unaffected.
+            var wantActive = IsBackgroundBlurActive;
+            m_BackgroundBlurActiveState = wantActive;
+            for (var i = 0; i < 2; i++)
+            {
+                if (m_Materials[i] != null)
+                    m_Materials[i].SetFloat(k_BlurAmountId, 0f);
+            }
+            if (m_MonoBgMaterial != null)
+                m_MonoBgMaterial.SetFloat(k_BlurAmountId, 0f);
+            SpatialFocusBackdrop.SetAmount(wantActive ? m_BackgroundBlur : 0f);
+            SyncFoveaState();
+        }
+
+        void EnsureBlurEyeResources(int index, int width, int height, Shader distortionShader)
+        {
+            if (m_Mono && (m_EyeTextures[index] == null || m_EyeTextures[index].width != width || m_EyeTextures[index].height != height))
+            {
+                if (m_EyeTextures[index] != null)
+                {
+                    m_EyeTextures[index].Release();
+                    DestroyObjectSafe(m_EyeTextures[index]);
+                }
+                m_EyeTextures[index] = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32)
+                {
+                    name = "Mono Eye",
+                    antiAliasing = m_Msaa,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+                m_EyeTextures[index].Create();
+            }
+
+            if (m_FocusEyeTextures[index] == null || m_FocusEyeTextures[index].width != width || m_FocusEyeTextures[index].height != height)
+            {
+                if (m_FocusEyeTextures[index] != null)
+                {
+                    m_FocusEyeTextures[index].Release();
+                    DestroyObjectSafe(m_FocusEyeTextures[index]);
+                }
+                m_FocusEyeTextures[index] = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32)
+                {
+                    name = $"Focus Eye {index}",
+                    antiAliasing = m_Msaa,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+                m_FocusEyeTextures[index].Create();
+            }
+
+            var bw = Mathf.Clamp(width / 4, 128, 320);
+            var bh = Mathf.Clamp(height / 4, 128, 320);
+            if (m_BlurTempTextures[index] == null || m_BlurTempTextures[index].width != bw || m_BlurTempTextures[index].height != bh)
+            {
+                if (m_BlurTempTextures[index] != null)
+                {
+                    m_BlurTempTextures[index].Release();
+                    DestroyObjectSafe(m_BlurTempTextures[index]);
+                }
+                m_BlurTempTextures[index] = new RenderTexture(bw, bh, 0, RenderTextureFormat.ARGB32)
+                {
+                    name = $"Eye Blur Temp {index}",
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+                m_BlurTempTextures[index].Create();
+            }
+            if (m_BlurTextures[index] == null || m_BlurTextures[index].width != bw || m_BlurTextures[index].height != bh)
+            {
+                if (m_BlurTextures[index] != null)
+                {
+                    m_BlurTextures[index].Release();
+                    DestroyObjectSafe(m_BlurTextures[index]);
+                }
+                m_BlurTextures[index] = new RenderTexture(bw, bh, 0, RenderTextureFormat.ARGB32)
+                {
+                    name = $"Eye Blur {index}",
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+                m_BlurTextures[index].Create();
+            }
+        }
+
+        void EnsureStereoFocusEyeCamera(int index, Eye eye, int focusMask)
+        {
+            if (m_FocusEyeCameras[index] == null)
+            {
+                var go = new GameObject($"{eye} Focus Eye");
+                go.transform.SetParent(transform, false);
+                var cam = go.AddComponent<Camera>();
+                cam.stereoTargetEye = StereoTargetEyeMask.None;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
+                cam.nearClipPlane = m_NearClip;
+                cam.farClipPlane = m_FarClip;
+                cam.allowHDR = false;
+                cam.depth = -1;
+                if (m_Lens != null)
+                    cam.projectionMatrix = m_Lens.GetProjectionMatrix(eye, m_NearClip, m_FarClip);
+                m_FocusEyeCameras[index] = cam;
+            }
+            var focusCam = m_FocusEyeCameras[index];
+            focusCam.cullingMask = focusMask;
+            focusCam.targetTexture = m_FocusEyeTextures[index];
+            focusCam.enabled = true;
+        }
+
+        void EnsureStereoFocusCompositorMesh(int index, Shader distortionShader)
+        {
+            if (m_FocusMaterials[index] == null)
+            {
+                m_FocusMaterials[index] = new Material(distortionShader)
+                {
+                    name = $"{(Eye)index} Focus Overlay Distortion",
+                    renderQueue = (int)RenderQueue.Overlay + 1,
+                };
+                m_FocusMaterials[index].SetFloat(k_SrcBlendId, (float)BlendMode.One);
+                m_FocusMaterials[index].SetFloat(k_DstBlendId, (float)BlendMode.OneMinusSrcAlpha);
+                m_FocusMaterials[index].SetFloat(k_BlurAmountId, 0f);
+                m_FocusMaterials[index].SetFloat(k_NightLightAmountId, m_NightLightAmount);
+                var center = m_Lens != null ? m_Lens.GetOpticalCenterUv((Eye)index) : new Vector2(0.5f, 0.5f);
+                m_FocusMaterials[index].SetFloat(k_ChromaticAmountId, m_ChromaticAberrationAmount);
+                m_FocusMaterials[index].SetVector(k_ChromaticCenterId, new Vector4(center.x, center.y, 0f, 0f));
+            }
+            m_FocusMaterials[index].mainTexture = m_FocusEyeTextures[index];
+            if (m_FocusObjects[index] == null && m_Meshes[index] != null)
+                m_FocusObjects[index] = AddCompositorMesh($"{(Eye)index} Focus Overlay Mesh", m_Meshes[index], m_FocusMaterials[index]);
+            if (m_FocusObjects[index] != null)
+                m_FocusObjects[index].SetActive(true);
+        }
+
+        void EnsureMonoBlurFocusCamera(int focusMask)
+        {
+            if (m_FocusEyeCameras[0] == null)
+            {
+                var go = new GameObject("Mono Focus Eye");
+                go.transform.SetParent(transform, false);
+                var cam = go.AddComponent<Camera>();
+                cam.stereoTargetEye = StereoTargetEyeMask.None;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
+                cam.nearClipPlane = m_NearClip;
+                cam.farClipPlane = m_FarClip;
+                cam.fieldOfView = m_MonoFieldOfView;
+                cam.allowHDR = false;
+                cam.depth = -1;
+                m_FocusEyeCameras[0] = cam;
+            }
+            var focusCam = m_FocusEyeCameras[0];
+            focusCam.cullingMask = focusMask;
+            focusCam.targetTexture = m_FocusEyeTextures[0];
+            focusCam.enabled = true;
+        }
+
+        void EnsureMonoBlurCompositor(Shader distortionShader)
+        {
+            if (m_MonoBlurQuadMesh == null)
+                m_MonoBlurQuadMesh = CreateFullscreenQuadMesh();
+            if (m_MonoBlurCompositor == null)
+            {
+                var camGo = new GameObject("Mono Blur Compositor") { layer = CompositorLayer };
+                MoveToRigScene(camGo);
+                m_MonoBlurCompositor = camGo.AddComponent<Camera>();
+                m_MonoBlurCompositor.stereoTargetEye = StereoTargetEyeMask.None;
+                m_MonoBlurCompositor.clearFlags = CameraClearFlags.SolidColor;
+                m_MonoBlurCompositor.backgroundColor = Color.black;
+                m_MonoBlurCompositor.cullingMask = 1 << CompositorLayer;
+                m_MonoBlurCompositor.orthographic = true;
+                m_MonoBlurCompositor.nearClipPlane = 0.01f;
+                m_MonoBlurCompositor.farClipPlane = 10f;
+                m_MonoBlurCompositor.allowHDR = false;
+                m_MonoBlurCompositor.allowMSAA = false;
+                m_MonoBlurCompositor.depth = 0;
+            }
+            if (m_MonoBgMaterial == null)
+            {
+                m_MonoBgMaterial = new Material(distortionShader)
+                {
+                    name = "Mono Blur Background",
+                    renderQueue = (int)RenderQueue.Overlay,
+                };
+                m_MonoBgMaterial.SetFloat(k_SrcBlendId, (float)BlendMode.One);
+                m_MonoBgMaterial.SetFloat(k_DstBlendId, (float)BlendMode.Zero);
+                m_MonoBgMaterial.SetFloat(k_NightLightAmountId, m_NightLightAmount);
+            }
+            if (m_MonoFocusMaterial == null)
+            {
+                m_MonoFocusMaterial = new Material(distortionShader)
+                {
+                    name = "Mono Focus Overlay",
+                    renderQueue = (int)RenderQueue.Overlay + 1,
+                };
+                m_MonoFocusMaterial.SetFloat(k_SrcBlendId, (float)BlendMode.One);
+                m_MonoFocusMaterial.SetFloat(k_DstBlendId, (float)BlendMode.OneMinusSrcAlpha);
+                m_MonoFocusMaterial.SetFloat(k_BlurAmountId, 0f);
+                m_MonoFocusMaterial.SetFloat(k_NightLightAmountId, m_NightLightAmount);
+            }
+            if (m_MonoBgObject == null)
+                m_MonoBgObject = CreateMonoQuadObject("Mono Blur Background Quad", m_MonoBlurCompositor.transform, m_MonoBlurQuadMesh, m_MonoBgMaterial);
+            if (m_MonoFocusObject == null)
+                m_MonoFocusObject = CreateMonoQuadObject("Mono Focus Overlay Quad", m_MonoBlurCompositor.transform, m_MonoBlurQuadMesh, m_MonoFocusMaterial);
+        }
+
+        static GameObject CreateMonoQuadObject(string name, Transform parent, Mesh mesh, Material material)
+        {
+            var go = new GameObject(name) { layer = CompositorLayer };
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = Vector3.forward;
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = material;
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            return go;
+        }
+
+        void OnEndCameraRendering(ScriptableRenderContext context, Camera camera)
+        {
+            // Fullscreen compositor Gaussian blur was replaced by lightweight SpatialFocusBackdrop dimming.
         }
 
         static Mesh CreateFullscreenQuadMesh()
@@ -532,24 +1059,84 @@ namespace CardboardXR.Stereo
 
         void Teardown()
         {
+            SpatialFocusBackdrop.SetAmount(0f);
             m_HasSavedCameraState = false;
+            m_HasBlurSavedMasks = false;
+            m_BackgroundBlurActiveState = false;
             m_MarkerObject = null;
 
             for (var i = 0; i < 2; i++)
             {
                 if (m_EyeCameras[i] != null)
                     DestroyObjectSafe(m_EyeCameras[i].gameObject);
+                if (m_FoveaEyeCameras[i] != null)
+                    DestroyObjectSafe(m_FoveaEyeCameras[i].gameObject);
+                if (m_FocusEyeCameras[i] != null)
+                    DestroyObjectSafe(m_FocusEyeCameras[i].gameObject);
                 if (m_EyeTextures[i] != null)
                 {
                     m_EyeTextures[i].Release();
                     DestroyObjectSafe(m_EyeTextures[i]);
                 }
+                if (m_FoveaEyeTextures[i] != null)
+                {
+                    m_FoveaEyeTextures[i].Release();
+                    DestroyObjectSafe(m_FoveaEyeTextures[i]);
+                }
+                if (m_FocusEyeTextures[i] != null)
+                {
+                    m_FocusEyeTextures[i].Release();
+                    DestroyObjectSafe(m_FocusEyeTextures[i]);
+                }
+                if (m_BlurTempTextures[i] != null)
+                {
+                    m_BlurTempTextures[i].Release();
+                    DestroyObjectSafe(m_BlurTempTextures[i]);
+                }
+                if (m_BlurTextures[i] != null)
+                {
+                    m_BlurTextures[i].Release();
+                    DestroyObjectSafe(m_BlurTextures[i]);
+                }
                 DestroyObjectSafe(m_Meshes[i]);
                 DestroyObjectSafe(m_Materials[i]);
+                DestroyObjectSafe(m_FocusMaterials[i]);
                 m_EyeCameras[i] = null;
+                m_FoveaEyeCameras[i] = null;
+                m_FocusEyeCameras[i] = null;
                 m_EyeTextures[i] = null;
+                m_FoveaEyeTextures[i] = null;
+                m_FocusEyeTextures[i] = null;
+                m_BlurTempTextures[i] = null;
+                m_BlurTextures[i] = null;
                 m_Meshes[i] = null;
                 m_Materials[i] = null;
+                m_FocusMaterials[i] = null;
+                m_FocusObjects[i] = null;
+            }
+
+            DestroyObjectSafe(m_BlurMaterial);
+            m_BlurMaterial = null;
+            if (m_BlurCommands != null)
+            {
+                m_BlurCommands.Dispose();
+                m_BlurCommands = null;
+            }
+
+            DestroyObjectSafe(m_MonoBgObject);
+            DestroyObjectSafe(m_MonoFocusObject);
+            DestroyObjectSafe(m_MonoBlurQuadMesh);
+            DestroyObjectSafe(m_MonoBgMaterial);
+            DestroyObjectSafe(m_MonoFocusMaterial);
+            m_MonoBgObject = null;
+            m_MonoFocusObject = null;
+            m_MonoBlurQuadMesh = null;
+            m_MonoBgMaterial = null;
+            m_MonoFocusMaterial = null;
+            if (m_MonoBlurCompositor != null)
+            {
+                DestroyObjectSafe(m_MonoBlurCompositor.gameObject);
+                m_MonoBlurCompositor = null;
             }
 
             DestroyObjectSafe(m_MarkerMesh);

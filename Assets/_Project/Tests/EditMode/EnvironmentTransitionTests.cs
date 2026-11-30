@@ -1,6 +1,9 @@
 using System.Collections.Generic;
+using CardboardXR.Demos;
+using CardboardXR.UI;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace CardboardXR.Stereo.Tests
 {
@@ -9,6 +12,7 @@ namespace CardboardXR.Stereo.Tests
         const string k_EnvPrefKey = "CardboardXR.EnvironmentIndex";
         const string k_EnvIdPrefKey = "CardboardXR.EnvironmentId";
         const string k_EnvStorePrefKey = "CardboardXR.PolyHavenEnvironments";
+        const string k_CinemaColorPrefKey = "CardboardXR.CinemaColorIndex";
 
         readonly List<GameObject> m_Created = new();
         bool m_HadPref;
@@ -17,6 +21,8 @@ namespace CardboardXR.Stereo.Tests
         string m_SavedIdPref;
         bool m_HadStorePref;
         string m_SavedStorePref;
+        bool m_HadCinemaColorPref;
+        int m_SavedCinemaColorPref;
 
         [SetUp]
         public void SetUp()
@@ -27,9 +33,12 @@ namespace CardboardXR.Stereo.Tests
             m_SavedIdPref = m_HadIdPref ? PlayerPrefs.GetString(k_EnvIdPrefKey, "") : "";
             m_HadStorePref = PlayerPrefs.HasKey(k_EnvStorePrefKey);
             m_SavedStorePref = m_HadStorePref ? PlayerPrefs.GetString(k_EnvStorePrefKey, "") : "";
+            m_HadCinemaColorPref = PlayerPrefs.HasKey(k_CinemaColorPrefKey);
+            m_SavedCinemaColorPref = m_HadCinemaColorPref ? PlayerPrefs.GetInt(k_CinemaColorPrefKey, 1) : 1;
 
             PlayerPrefs.DeleteKey(k_EnvIdPrefKey);
             PlayerPrefs.SetInt(k_EnvPrefKey, 0);
+            EnvironmentManager.SetCinemaColorGlobal(1);
             EnvironmentLibraryStore.ResetToDefaults();
         }
 
@@ -57,6 +66,10 @@ namespace CardboardXR.Stereo.Tests
                 PlayerPrefs.SetString(k_EnvStorePrefKey, m_SavedStorePref);
             else
                 PlayerPrefs.DeleteKey(k_EnvStorePrefKey);
+
+            EnvironmentManager.SetCinemaColorGlobal(m_SavedCinemaColorPref);
+            if (!m_HadCinemaColorPref)
+                PlayerPrefs.DeleteKey(k_CinemaColorPrefKey);
 
             EnvironmentLibraryStore.ResetToDefaults();
         }
@@ -287,6 +300,106 @@ namespace CardboardXR.Stereo.Tests
                     $"Cover URL must request JPEG for Unity decoding: {thumbUrl}");
             }
             Assert.IsTrue(hasCinema, "Expected procedural Sala Cinema fallback in starter environments.");
+        }
+
+        [Test]
+        public void CinemaColorPresets_Have13ColorsFor454GridAndApplyToDomeMaterial()
+        {
+            Assert.AreEqual(13, EnvironmentManager.CinemaColorCount);
+            CollectionAssert.AreEqual(new[] { 4, 5, 4 }, AppLibrary.EnvironmentRowCounts(EnvironmentManager.CinemaColorCount));
+
+            var env = CreateManager();
+            var cinemaIdx = EnvironmentLibraryStore.IndexOfId(EnvironmentLibraryStore.ProceduralCinemaId);
+            Assert.GreaterOrEqual(cinemaIdx, 0);
+
+            env.SelectCinemaWithColor(cinemaIdx, 2); // crimson
+            Assert.IsTrue(EnvironmentManager.IsIsolated);
+            Assert.AreEqual(2, EnvironmentManager.CurrentCinemaColorIndex);
+            var preset = EnvironmentManager.GetCinemaColorPreset(2);
+            if (env.DomeMaterial != null)
+            {
+                AssertColorClose(preset.FloorColor, env.DomeMaterial.GetColor("_CinemaFloorColor"));
+                AssertColorClose(preset.ZenithColor, env.DomeMaterial.GetColor("_CinemaZenithColor"));
+                AssertColorClose(preset.HorizonColor, env.DomeMaterial.GetColor("_CinemaHorizonColor"));
+            }
+        }
+
+        static void AssertColorClose(Color expected, Color actual)
+        {
+            Assert.AreEqual(expected.r, actual.r, 1e-3f);
+            Assert.AreEqual(expected.g, actual.g, 1e-3f);
+            Assert.AreEqual(expected.b, actual.b, 1e-3f);
+            Assert.AreEqual(expected.a, actual.a, 1e-3f);
+        }
+
+        [Test]
+        public void CinemaSelection_Opens454ColorPickerBeforeEnteringAndEntersOnColorPick()
+        {
+            var env = CreateManager();
+            var cinemaIdx = EnvironmentLibraryStore.IndexOfId(EnvironmentLibraryStore.ProceduralCinemaId);
+            Assert.GreaterOrEqual(cinemaIdx, 0);
+
+            var catalog = ScriptableObject.CreateInstance<DemoCatalog>();
+            var demosGo = new GameObject("EnvColorPickerTest");
+            var root = M3.Surface("App Library", null, Vector2.zero, new Vector2(560f, 360f), Color.clear,
+                M3Theme.k_ShapePanel, raycastTarget: true);
+            m_Created.Add(demosGo);
+            m_Created.Add(root.gameObject);
+
+            try
+            {
+                var demos = demosGo.AddComponent<DemoManager>();
+                typeof(DemoManager).GetField("m_Catalog", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?.SetValue(demos, catalog);
+
+                var lib = demosGo.AddComponent<AppLibrary>();
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                typeof(AppLibrary).GetField("m_Demos", flags)?.SetValue(lib, demos);
+                typeof(AppLibrary).GetField("m_Root", flags)?.SetValue(lib, root.rectTransform);
+
+                lib.ShowEnvironments(true);
+                Assert.IsTrue(lib.IsEnvironmentsShown);
+                Assert.IsFalse(lib.IsCinemaColorPickerShown);
+                Assert.IsFalse(EnvironmentManager.IsIsolated);
+
+                // Click the Sala Cinema bubble in Environments grid -> must open 4-5-4 color picker FIRST without isolating yet.
+                var envGrid = root.rectTransform.Find("Environments Grid");
+                Assert.IsNotNull(envGrid);
+                var cinemaBubble = envGrid.Find($"Environment {EnvironmentManager.GetPresetTitle(cinemaIdx)}");
+                Assert.IsNotNull(cinemaBubble);
+                typeof(AppLibrary).GetField("m_EnvShownAt", flags)?.SetValue(lib, Time.unscaledTime - 5f);
+                cinemaBubble.GetComponent<Button>().onClick.Invoke();
+
+                Assert.IsFalse(EnvironmentManager.IsIsolated, "Clicking Sala Cinema must open the color picker before entering.");
+                Assert.IsTrue(lib.IsCinemaColorPickerShown);
+
+                var colorGrid = root.rectTransform.Find("Environments Grid");
+                Assert.IsNotNull(colorGrid);
+                var colorCount = 0;
+                var rowYs = new HashSet<int>();
+                for (var i = 0; i < colorGrid.childCount; i++)
+                {
+                    var child = colorGrid.GetChild(i);
+                    if (child.name.StartsWith("CinemaColor "))
+                    {
+                        colorCount++;
+                        rowYs.Add(Mathf.RoundToInt(((RectTransform)child).anchoredPosition.y));
+                    }
+                }
+                Assert.AreEqual(13, colorCount, "Cinema color picker must show 13 color bubbles (4-5-4).");
+                Assert.AreEqual(3, rowYs.Count, "13 color bubbles must form 3 honeycomb rows (4-5-4).");
+
+                // Pick crimson (index 2) -> enters Sala Cinema with crimson theme applied.
+                lib.PickCinemaColorBubble(2);
+                Assert.IsTrue(EnvironmentManager.IsIsolated);
+                Assert.AreEqual(cinemaIdx, EnvironmentManager.CurrentIndex);
+                Assert.AreEqual(2, EnvironmentManager.CurrentCinemaColorIndex);
+                Assert.IsFalse(lib.IsCinemaColorPickerShown);
+            }
+            finally
+            {
+                Object.DestroyImmediate(catalog);
+            }
         }
     }
 }

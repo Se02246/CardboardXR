@@ -41,6 +41,7 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _FocusDimAmount: 0
     - _HasAmbient: 0
     - _PadScale: 1
     - _VignetteStrength: 0.85

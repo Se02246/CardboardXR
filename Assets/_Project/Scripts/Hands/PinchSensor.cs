@@ -217,6 +217,21 @@ namespace CardboardXR.Hands
             m_DistanceFilter.Reset();
         }
 
+        void OnApplicationPause(bool paused)
+        {
+            Lose();
+            m_HasNextImage = false;
+            m_ReadbackInFlight = false;
+            m_LastUltrawideFrameId = -1;
+            m_NextSearch = 0f;
+            m_NextTrack = 0f;
+            m_NextUltrawideSampleAt = 0f;
+            m_ResultTimeSec = 0;
+            m_ResultCaptureTimeSec = 0;
+            m_ImageCaptureTimeSec = 0;
+            m_NextImageCaptureTimeSec = 0;
+        }
+
         async void RunLoop()
         {
             m_LoopActive = true;
@@ -371,6 +386,9 @@ namespace CardboardXR.Hands
                 return false;
             if (m_Region != null && Time.unscaledTime < m_NextTrack)
                 return false;
+
+            if (m_Width > 0 && m_Height > 0 && (m_Width != m_NextWidth || m_Height != m_NextHeight))
+                Lose();
 
             // The newest frame becomes the one worked on; the old buffer takes the next read.
             (m_Image, m_NextImage) = (m_NextImage, m_Image);

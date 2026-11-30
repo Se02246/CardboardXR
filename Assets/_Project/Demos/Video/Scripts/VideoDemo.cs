@@ -1,5 +1,7 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using TMPro;
 using CardboardXR.Hands;
 using CardboardXR.UI;
@@ -46,9 +48,21 @@ namespace CardboardXR.Demos.Video
         int m_Dropped;
         float m_NextStatus;
 
+        struct PhoneVideoCandidate
+        {
+            public long Id;
+            public string Name;
+            public long DurationMs;
+            public int Width;
+            public int Height;
+            public string LocalPath;
+        }
+
         RectTransform m_Panel;
         RectTransform m_LibraryPage;
         RectTransform m_ControlsPage;
+        RectTransform m_ImportPage;
+        RectTransform m_ImportPermGroup;
         TMP_Text m_Title;
         TMP_Text m_FormatLine;
         TMP_Text m_Time;
@@ -58,10 +72,25 @@ namespace CardboardXR.Demos.Video
         M3Button m_PreviousPage;
         M3Button m_NextPage;
         TMP_Text m_EmptyMessage;
+        TMP_Text m_ImportStatus;
+        TMP_Text m_ImportEmptyMessage;
+        TMP_Text m_ImportPageLabel;
+        M3Button m_ImportPrevPage;
+        M3Button m_ImportNextPage;
         readonly List<(M3Button item, TMP_Text supporting)> m_EntryButtons = new();
+        readonly List<(M3Button item, TMP_Text supporting)> m_ImportButtons = new();
+        readonly List<PhoneVideoCandidate> m_PhoneVideos = new();
         int m_Page;
+        int m_ImportPageIndex;
+        int m_KnownPhoneListVersion = -1;
+        int m_KnownPhoneImportVersion = -1;
+        bool m_ImportWasInFlight;
         bool m_ShowingLibrary;
+        bool m_ShowingImport;
         bool m_ControlsShown;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        AndroidJavaObject m_VideoBridge;
+#endif
 
         public override void OnDemoEnter(CoreServices core)
         {
@@ -94,6 +123,24 @@ namespace CardboardXR.Demos.Video
             m_Player.Stop();
             m_Sphere.Show(null, default);
             ReleaseTexture();
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (m_VideoBridge != null)
+            {
+                try
+                {
+                    m_VideoBridge.Call("shutdown");
+                    m_VideoBridge.Dispose();
+                }
+                catch (Exception) { }
+                m_VideoBridge = null;
+            }
+#endif
+        }
+
+        void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus && m_ShowingImport)
+                RefreshPhoneVideos();
         }
 
         void OnDestroy() => ReleaseTexture();
@@ -104,6 +151,8 @@ namespace CardboardXR.Demos.Video
                 return;
             if (m_ShowingLibrary)
                 UpdateLibraryLabels();
+            else if (m_ShowingImport)
+                PollPhoneVideoBridge();
             else if (m_ControlsShown)
                 UpdateControls();
 
@@ -249,6 +298,8 @@ namespace CardboardXR.Demos.Video
                 CardboardXR.Stereo.SpatialWindowAnchor.SetFloatingStowed(false);
             if (m_ControlsShown)
                 ShowControls();
+            else if (m_ShowingImport)
+                ShowImportPage();
             else
                 ShowLibrary();
         }
@@ -259,7 +310,7 @@ namespace CardboardXR.Demos.Video
         // A tap on the video toggles the controls. It also closes the library, back to the video.
         void OnVideoClicked()
         {
-            if (m_ShowingLibrary || m_ControlsShown)
+            if (m_ShowingLibrary || m_ShowingImport || m_ControlsShown)
                 HidePanel();
             else
                 ShowControls();
@@ -268,18 +319,38 @@ namespace CardboardXR.Demos.Video
         void ShowLibrary()
         {
             m_ShowingLibrary = true;
+            m_ShowingImport = false;
             m_ControlsShown = false;
             m_LibraryPage.gameObject.SetActive(true);
             m_ControlsPage.gameObject.SetActive(false);
+            if (m_ImportPage != null)
+                m_ImportPage.gameObject.SetActive(false);
             PlacePanel(-12f, k_LibrarySize);
             UpdateLibraryLabels();
+        }
+
+        void ShowImportPage()
+        {
+            m_ShowingLibrary = false;
+            m_ShowingImport = true;
+            m_ControlsShown = false;
+            m_ImportPageIndex = 0;
+            m_LibraryPage.gameObject.SetActive(false);
+            m_ControlsPage.gameObject.SetActive(false);
+            if (m_ImportPage != null)
+                m_ImportPage.gameObject.SetActive(true);
+            PlacePanel(-12f, k_LibrarySize);
+            RefreshPhoneVideos();
         }
 
         void ShowControls()
         {
             m_ShowingLibrary = false;
+            m_ShowingImport = false;
             m_ControlsShown = true;
             m_LibraryPage.gameObject.SetActive(false);
+            if (m_ImportPage != null)
+                m_ImportPage.gameObject.SetActive(false);
             m_ControlsPage.gameObject.SetActive(true);
             PlacePanel(Mathf.Max(HeadPitch - k_ControlsBelowGaze, k_LowestPitch), k_ControlsSize);
             UpdateControls();
@@ -288,6 +359,7 @@ namespace CardboardXR.Demos.Video
         void HidePanel()
         {
             m_ShowingLibrary = false;
+            m_ShowingImport = false;
             m_ControlsShown = false;
             M3Fade.Hide(m_Panel.gameObject);
         }
@@ -350,8 +422,10 @@ namespace CardboardXR.Demos.Video
             // The library: a list of videos, a page at a time.
             m_LibraryPage = WorldUi.CreateGroup("Library", m_Panel);
             m_LibraryPage.gameObject.AddComponent<VideoLibraryScrollTarget>().Initialize(this);
-            M3.Text("Header", m_LibraryPage, "Videos", M3Theme.Type.TitleLarge, new Vector2(-60f, 220f), new Vector2(432f, 32f),
+            M3.Text("Header", m_LibraryPage, "Video 360°", M3Theme.Type.TitleLarge, new Vector2(-140f, 220f), new Vector2(240f, 32f),
                 alignment: TextAlignmentOptions.Left);
+            M3.Button("Upload Video", m_LibraryPage, "Carica Video", M3Button.Variant.Filled, new Vector2(102f, 220f),
+                ShowImportPage, "add", 196f);
             M3.IconButton("Refresh", m_LibraryPage, "refresh", M3Button.Variant.Text, new Vector2(248f, 220f), () =>
             {
                 Refresh();
@@ -364,10 +438,10 @@ namespace CardboardXR.Demos.Video
                     () => Play(m_Page * k_EntriesPerPage + slot)));
             }
             var folder = Application.platform == RuntimePlatform.IPhonePlayer
-                ? "On a Mac, open the iPhone in Finder, then Files > CardboardXR > Videos, and drag videos in."
-                : $"Copy videos with: adb push video.mp4 {VideoLibrary.VideoFolder}";
-            m_EmptyMessage = M3.Text("Empty", m_LibraryPage, "No videos yet.\n\n" + folder +
-                "\n\nName tags set the format: _360, _180, _sbs, _tb. For Google Drive, list share links in videos.txt in that folder.",
+                ? "Su Mac apri iPhone nel Finder > File > CardboardXR > Videos per trascinare i video."
+                : $"Usa \"Carica Video\" qui sopra oppure copia in:\n{VideoLibrary.VideoFolder}";
+            m_EmptyMessage = M3.Text("Empty", m_LibraryPage, "Nessun video disponibile.\n\n" + folder +
+                "\n\nTag nel nome file: _360, _180, _sbs, _tb. Puoi cambiare formato anche dai controlli.",
                 M3Theme.Type.BodyMedium, new Vector2(0f, 16f), new Vector2(520f, 300f), M3Theme.OnSurfaceVariant);
             m_PreviousPage = M3.IconButton("Previous page", m_LibraryPage, "chevron_left", M3Button.Variant.Text, new Vector2(-84f, -212f),
                 () => Page(-1));
@@ -375,6 +449,40 @@ namespace CardboardXR.Demos.Video
                 M3Theme.OnSurfaceVariant);
             m_NextPage = M3.IconButton("Next page", m_LibraryPage, "chevron_right", M3Button.Variant.Text, new Vector2(84f, -212f),
                 () => Page(1));
+
+            // Import page: pick 360 / 180 / standard videos from phone gallery and load directly into CardboardXR.
+            m_ImportPage = WorldUi.CreateGroup("Import Phone Video", m_Panel);
+            m_ImportPage.gameObject.AddComponent<VideoImportScrollTarget>().Initialize(this);
+            M3.IconButton("Import Back", m_ImportPage, "chevron_left", M3Button.Variant.Text,
+                new Vector2(-248f, 220f), ShowLibrary);
+            M3.Text("Import Header", m_ImportPage, "Carica Video dal Telefono", M3Theme.Type.TitleLarge,
+                new Vector2(-8f, 220f), new Vector2(400f, 32f), alignment: TextAlignmentOptions.Left);
+            M3.IconButton("Import Refresh", m_ImportPage, "refresh", M3Button.Variant.Text,
+                new Vector2(248f, 220f), RefreshPhoneVideos);
+            m_ImportStatus = M3.Text("Import Status", m_ImportPage, "", M3Theme.Type.BodyMedium,
+                new Vector2(0f, 186f), new Vector2(544f, 22f), M3Theme.Primary);
+            for (var i = 0; i < k_EntriesPerPage; i++)
+            {
+                var slot = i;
+                m_ImportButtons.Add(M3.ListItem($"Phone Video {i}", m_ImportPage, "movie",
+                    new Vector2(0f, 140f - i * 64f), 552f, () => OnPhoneVideoClicked(m_ImportPageIndex * k_EntriesPerPage + slot)));
+            }
+            m_ImportEmptyMessage = M3.Text("Import Empty", m_ImportPage,
+                "Nessun video trovato sul telefono.\nTocca Aggiorna dopo aver salvato un video 360°.",
+                M3Theme.Type.BodyMedium, new Vector2(0f, 10f), new Vector2(500f, 180f), M3Theme.OnSurfaceVariant);
+            m_ImportPermGroup = WorldUi.CreateGroup("Import Permission", m_ImportPage);
+            M3.Text("Import Perm Text", m_ImportPermGroup,
+                "Consenti l'accesso ai video del telefono per caricare e guardare i tuoi video 360° o VR180.",
+                M3Theme.Type.BodyMedium, new Vector2(0f, 26f), new Vector2(480f, 78f), M3Theme.OnSurfaceVariant);
+            M3.Button("Import Perm Allow", m_ImportPermGroup, "Consenti Accesso Video", M3Button.Variant.Filled,
+                new Vector2(0f, -50f), RequestVideoPermission, "verified_user", 276f);
+            m_ImportPrevPage = M3.IconButton("Import Prev", m_ImportPage, "chevron_left", M3Button.Variant.Text,
+                new Vector2(-84f, -212f), () => PageImport(-1));
+            m_ImportPageLabel = M3.Text("Import Page Label", m_ImportPage, "", M3Theme.Type.BodyMedium,
+                new Vector2(0f, -212f), new Vector2(100f, 24f), M3Theme.OnSurfaceVariant);
+            m_ImportNextPage = M3.IconButton("Import Next", m_ImportPage, "chevron_right", M3Button.Variant.Text,
+                new Vector2(84f, -212f), () => PageImport(1));
+            m_ImportPage.gameObject.SetActive(false);
 
             // The controls: what's playing, a seek slider, transport, then the rest.
             m_ControlsPage = WorldUi.CreateGroup("Controls", m_Panel);
@@ -408,6 +516,8 @@ namespace CardboardXR.Demos.Video
         internal int LibraryCount => m_Library.Count;
         internal int PageCount => Mathf.Max(1, (m_Library.Count + k_EntriesPerPage - 1) / k_EntriesPerPage);
         internal bool IsShowingLibrary => m_ShowingLibrary;
+        internal bool IsShowingImport => m_ShowingImport;
+        internal int ImportPageCount => Mathf.Max(1, (m_PhoneVideos.Count + k_EntriesPerPage - 1) / k_EntriesPerPage);
 
         internal void Page(int step)
         {
@@ -415,11 +525,315 @@ namespace CardboardXR.Demos.Video
             UpdateLibraryLabels();
         }
 
+        internal void PageImport(int step)
+        {
+            m_ImportPageIndex += step;
+            UpdateImportLabels();
+        }
+
+        void EnsureVideoBridge()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (m_VideoBridge != null)
+                return;
+            try
+            {
+                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                if (activity != null)
+                    m_VideoBridge = new AndroidJavaObject("com.brenpoly.cardboardxr.video.VideoGalleryBridge", activity);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[Video] Could not initialize VideoGalleryBridge: {e.Message}");
+            }
+#endif
+        }
+
+        bool HasVideoPermission()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            EnsureVideoBridge();
+            if (m_VideoBridge == null)
+                return false;
+            try { return m_VideoBridge.Call<bool>("hasPermission"); }
+            catch (Exception) { return false; }
+#else
+            return true;
+#endif
+        }
+
+        void RequestVideoPermission()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            EnsureVideoBridge();
+            try { m_VideoBridge?.Call("requestPermission"); }
+            catch (Exception) { }
+#endif
+        }
+
+        void RefreshPhoneVideos()
+        {
+            m_ImportPageIndex = 0;
+            if (!HasVideoPermission())
+            {
+                m_PhoneVideos.Clear();
+                UpdateImportLabels();
+                return;
+            }
+#if UNITY_ANDROID && !UNITY_EDITOR
+            EnsureVideoBridge();
+            try { m_VideoBridge?.Call("refreshAsync"); }
+            catch (Exception) { }
+            SyncPhoneVideosFromBridge();
+#else
+            m_PhoneVideos.Clear();
+            try
+            {
+                var myVideos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+                if (!string.IsNullOrEmpty(myVideos) && Directory.Exists(myVideos))
+                {
+                    foreach (var path in Directory.GetFiles(myVideos))
+                    {
+                        var ext = Path.GetExtension(path).ToLowerInvariant();
+                        if (ext is not (".mp4" or ".mov" or ".m4v" or ".webm"))
+                            continue;
+                        m_PhoneVideos.Add(new PhoneVideoCandidate
+                        {
+                            Id = m_PhoneVideos.Count + 1,
+                            Name = Path.GetFileName(path),
+                            LocalPath = path,
+                        });
+                    }
+                }
+            }
+            catch (Exception) { }
+#endif
+            UpdateImportLabels();
+        }
+
+        void PollPhoneVideoBridge()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            EnsureVideoBridge();
+            if (m_VideoBridge == null)
+            {
+                UpdateImportLabels();
+                return;
+            }
+            try
+            {
+                var listVer = m_VideoBridge.Call<int>("getListVersion");
+                if (listVer != m_KnownPhoneListVersion)
+                {
+                    m_KnownPhoneListVersion = listVer;
+                    SyncPhoneVideosFromBridge();
+                }
+
+                var importing = m_VideoBridge.Call<bool>("isImporting");
+                var importVer = m_VideoBridge.Call<int>("getImportVersion");
+                if (importing)
+                    m_ImportWasInFlight = true;
+
+                if (importVer != m_KnownPhoneImportVersion)
+                {
+                    m_KnownPhoneImportVersion = importVer;
+                    var importedPath = m_VideoBridge.Call<string>("getLastImportedPath");
+                    var error = m_VideoBridge.Call<string>("getLastError");
+                    if (m_ImportWasInFlight && !importing)
+                    {
+                        m_ImportWasInFlight = false;
+                        if (!string.IsNullOrEmpty(importedPath) && File.Exists(importedPath))
+                        {
+                            PlayImportedPath(importedPath);
+                            return;
+                        }
+                        if (!string.IsNullOrEmpty(error) && m_ImportStatus != null)
+                            m_ImportStatus.text = $"Errore: {error}";
+                    }
+                }
+            }
+            catch (Exception) { }
+#endif
+            UpdateImportLabels();
+        }
+
+        void SyncPhoneVideosFromBridge()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            m_PhoneVideos.Clear();
+            if (m_VideoBridge == null)
+                return;
+            try
+            {
+                var count = m_VideoBridge.Call<int>("getVideoCount");
+                for (var i = 0; i < count; i++)
+                {
+                    m_PhoneVideos.Add(new PhoneVideoCandidate
+                    {
+                        Id = m_VideoBridge.Call<long>("getVideoId", i),
+                        Name = m_VideoBridge.Call<string>("getVideoName", i) ?? $"Video_{i}.mp4",
+                        DurationMs = m_VideoBridge.Call<long>("getVideoDurationMs", i),
+                        Width = m_VideoBridge.Call<int>("getVideoWidth", i),
+                        Height = m_VideoBridge.Call<int>("getVideoHeight", i),
+                    });
+                }
+            }
+            catch (Exception) { }
+#endif
+        }
+
+        void UpdateImportLabels()
+        {
+            var hasPerm = HasVideoPermission();
+            if (m_ImportPermGroup != null)
+                m_ImportPermGroup.gameObject.SetActive(!hasPerm);
+
+            var importing = false;
+            var pct = 0;
+            var refreshing = false;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (m_VideoBridge != null)
+            {
+                try
+                {
+                    importing = m_VideoBridge.Call<bool>("isImporting");
+                    pct = m_VideoBridge.Call<int>("getImportProgress");
+                    refreshing = m_VideoBridge.Call<bool>("isRefreshing");
+                }
+                catch (Exception) { }
+            }
+#endif
+            if (m_ImportStatus != null)
+            {
+                if (importing)
+                    m_ImportStatus.text = AppLocalization.Translate($"Caricamento video in corso… {pct}%");
+                else if (refreshing)
+                    m_ImportStatus.text = AppLocalization.Translate("Ricerca video sul telefono…");
+                else if (hasPerm && m_PhoneVideos.Count > 0 && !m_ImportStatus.text.StartsWith("Errore:") && !m_ImportStatus.text.StartsWith("Error:"))
+                    m_ImportStatus.text = AppLocalization.Translate("Seleziona un video dal telefono per caricarlo e riprodurlo in 360°.");
+                else if (!hasPerm)
+                    m_ImportStatus.text = "";
+            }
+
+            var pages = ImportPageCount;
+            m_ImportPageIndex = Mathf.Clamp(m_ImportPageIndex, 0, pages - 1);
+            if (m_ImportPageLabel != null)
+                m_ImportPageLabel.text = AppLocalization.Translate($"{m_ImportPageIndex + 1} di {pages}");
+            if (m_ImportPrevPage != null)
+                m_ImportPrevPage.Interactable = hasPerm && !importing && m_ImportPageIndex > 0;
+            if (m_ImportNextPage != null)
+                m_ImportNextPage.Interactable = hasPerm && !importing && m_ImportPageIndex < pages - 1;
+            if (m_ImportEmptyMessage != null)
+                m_ImportEmptyMessage.gameObject.SetActive(hasPerm && !refreshing && m_PhoneVideos.Count == 0);
+
+            for (var i = 0; i < m_ImportButtons.Count; i++)
+            {
+                var idx = m_ImportPageIndex * k_EntriesPerPage + i;
+                var (item, supporting) = m_ImportButtons[i];
+                var visible = hasPerm && idx < m_PhoneVideos.Count;
+                item.gameObject.SetActive(visible);
+                if (!visible)
+                    continue;
+                var v = m_PhoneVideos[idx];
+                item.Text = Path.GetFileNameWithoutExtension(v.Name);
+                item.Icon = "360";
+                item.Interactable = !importing;
+                supporting.text = VideoLibrary.FormatPhoneVideoMeta(v.DurationMs, v.Width, v.Height, v.Name);
+            }
+        }
+
+        void OnPhoneVideoClicked(int index)
+        {
+            if (index < 0 || index >= m_PhoneVideos.Count)
+                return;
+            var candidate = m_PhoneVideos[index];
+#if UNITY_ANDROID && !UNITY_EDITOR
+            EnsureVideoBridge();
+            if (m_VideoBridge == null)
+                return;
+            Directory.CreateDirectory(VideoLibrary.VideoFolder);
+            m_ImportWasInFlight = true;
+            m_VideoBridge.Call("importVideoAsync", candidate.Id, VideoLibrary.VideoFolder);
+            if (m_ImportStatus != null)
+                m_ImportStatus.text = AppLocalization.Translate($"Caricamento di {candidate.Name}…");
+#else
+            if (!string.IsNullOrEmpty(candidate.LocalPath) && File.Exists(candidate.LocalPath))
+            {
+                Directory.CreateDirectory(VideoLibrary.VideoFolder);
+                var safeName = VideoLibrary.SanitizeImportedFileName(candidate.Name);
+                var dest = Path.Combine(VideoLibrary.VideoFolder, safeName);
+                File.Copy(candidate.LocalPath, dest, overwrite: true);
+                PlayImportedPath(dest);
+            }
+#endif
+        }
+
+        void PlayImportedPath(string importedPath)
+        {
+            Refresh();
+            var idx = m_Library.FindIndex(e => string.Equals(e.Url, importedPath, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0)
+            {
+                var fileName = Path.GetFileName(importedPath);
+                m_Library.Add(new VideoEntry
+                {
+                    Title = Path.GetFileNameWithoutExtension(fileName),
+                    Format = VideoFormat.FromFileName(fileName),
+                    Url = importedPath,
+                });
+                idx = m_Library.Count - 1;
+            }
+            m_ShowingImport = false;
+            ShowLibrary();
+            Play(idx);
+        }
+
         static string Clock(double seconds)
         {
             var total = (int)System.Math.Max(0.0, seconds);
             return total >= 3600 ? $"{total / 3600}:{total / 60 % 60:00}:{total % 60:00}" : $"{total / 60}:{total % 60:00}";
         }
+    }
+
+    sealed class VideoImportScrollTarget : MonoBehaviour, IVisualScrollTarget
+    {
+        VideoDemo m_Demo;
+        RectTransform m_Rect;
+        float m_Accum;
+        float m_LastTurnAt = float.NegativeInfinity;
+
+        public RectTransform ScrollRectTransform => m_Rect;
+
+        public void Initialize(VideoDemo demo)
+        {
+            m_Demo = demo;
+            m_Rect = GetComponent<RectTransform>();
+        }
+
+        public bool CanVisualScroll => m_Demo != null && m_Demo.IsShowingImport && m_Demo.ImportPageCount > 1 && m_Rect != null;
+
+        public void OnVisualTouchBegin(Vector2 localPoint) => m_Accum = 0f;
+
+        public void OnVisualTouchMove(Vector2 localPoint, Vector2 localDelta)
+        {
+            if (!CanVisualScroll)
+                return;
+            var primary = Mathf.Abs(localDelta.y) >= Mathf.Abs(localDelta.x) ? localDelta.y : -localDelta.x;
+            m_Accum += primary;
+            if (Mathf.Abs(m_Accum) < 65f)
+                return;
+            if (Time.unscaledTime - m_LastTurnAt < 0.28f)
+            {
+                m_Accum = 0f;
+                return;
+            }
+            m_LastTurnAt = Time.unscaledTime;
+            m_Demo.PageImport(m_Accum > 0f ? 1 : -1);
+            m_Accum = 0f;
+        }
+
+        public void OnVisualTouchEnd(Vector2 localPoint, bool cancelled) => m_Accum = 0f;
     }
 
     sealed class VideoLibraryScrollTarget : MonoBehaviour, IVisualScrollTarget

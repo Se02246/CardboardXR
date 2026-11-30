@@ -61,11 +61,35 @@ namespace CardboardXR.Hands
         const float k_LookDownHideDeg = 38f;
         const float k_LookDownButtonPitchDeg = 64f;
         const float k_LookDownButtonDistance = 1.15f;
-        // Looking up past this angle shows the floating quick-toggles pill + live clock.
+        // Dynamic Pill overhead anchor: +40 deg above the horizon so it sits well clear above tall apps.
         const float k_LookUpShowDeg = 34f;
         const float k_LookUpHideDeg = 22f;
-        public const float k_LookUpBarPitchDeg = 36f;
+        public const float k_LookUpBarPitchDeg = 40f;
+        public const float k_LookUpBarMaxPitchDeg = 64f;
+        public const float k_LookUpBarClearanceDeg = 4.5f;
         public const float k_LookUpBarDistance = 1.28f;
+        public const float k_PillRestOpacity = 0.72f;
+        public const float k_PillCinemaRestOpacity = 0.15f;
+        public const float k_PillExpandedOpacity = 0.96f;
+        public const float k_PillRestWidth = 186f;
+        public const float k_PillRestRecordingWidth = 272f;
+        public const float k_PillRestHeight = 52f;
+        public const float k_PillExpandedHeight = 72f;
+        public const float k_PillCollapseGraceSeconds = 0.45f;
+        public const float k_BottomBarRestOpacity = 0.45f;
+        public const float k_BottomBarExpandedOpacity = 0.98f;
+        public const float k_BottomBarRestHeight = 48f;
+        public const float k_BottomBarExpandedHeight = 72f;
+        public const float k_BottomBarRestItemWidth = 46f;
+        public const float k_BottomBarExpandedItemWidth = 68f;
+        public const float k_BottomBarRestPadding = 6f;
+        public const float k_BottomBarExpandedPadding = 8f;
+        public const float k_BottomBarRestDividerGap = 6f;
+        public const float k_BottomBarExpandedDividerGap = 10f;
+        const float k_OutsideCloseGuardSeconds = 0.25f;
+        public const float k_LowBatteryThreshold = 0.15f;
+        public const float k_LowBatteryPulsePeriodSeconds = 3.0f;
+        const float k_PillRestFollowDeadzoneDeg = 18f;
         // Compact vertical smartphone hologram resting realistically between palm & fingers,
         // dynamically sized and tilted to follow the user's real hand rotation.
         const float k_PalmWidthScale = 1.15f;
@@ -74,6 +98,10 @@ namespace CardboardXR.Hands
         const float k_DefaultPalmWidth = 0.088f;
         const float k_PalmHoverForward = 0.018f;
         const float k_PalmDetachGap = 0.009f;
+        const float k_PalmMenuWidth = 204f;
+        const float k_PalmMenuHeight = 196f;
+        const float k_MinPalmMenuWidth = 0.084f;
+        const float k_MaxPalmMenuWidth = 0.135f;
 
         [SerializeField] HeadPoseFusion m_Fusion;
         [SerializeField] HandTracker m_Tracker;
@@ -86,8 +114,9 @@ namespace CardboardXR.Hands
         [SerializeField] RectTransform m_Above;
         [SerializeField] TMP_Text m_ToolbarClockText;
         [SerializeField] TMP_Text m_ToolbarBatteryText;
-        [SerializeField] M3Button m_ToolbarMediaBtn;
+        [SerializeField] M3Button m_ToolbarCleanBtn;
         [SerializeField] M3Button m_ToolbarNotifBtn;
+        [SerializeField] M3Button m_ToolbarControlCenterBtn;
         [SerializeField] GameObject m_ToolbarNotifBadge;
         [SerializeField] TMP_Text m_ToolbarNotifBadgeText;
 
@@ -103,11 +132,53 @@ namespace CardboardXR.Hands
         M3Button m_DetachButton;
         M3Button m_PalmTorchButton;
         M3Button m_PalmReorderButton;
+        RectTransform m_TrashBarRoot;
+        M3Button m_TrashBarButton;
+        UnityEngine.UI.Image m_TrashBarBg;
+        float m_TrashBarScale = 1f;
+        RectTransform m_PalmMenu;
+        M3Button m_PalmAppsBtn;
+        M3Button m_PalmNotifBtn;
+        M3Button m_PalmControlCenterBtn;
+        M3Button m_PalmEnvBtn;
+        GameObject m_PalmNotifBadge;
+        TMP_Text m_PalmNotifBadgeText;
         GameObject m_CloseButton;
         UnityEngine.UI.Image m_PanelBackground;
         M3Toolbar m_Toolbar;
         readonly System.Collections.Generic.List<GameObject> m_ToolbarChildren = new();
         readonly System.Collections.Generic.List<GameObject> m_HiddenForPalm = new();
+
+        struct BottomBarButtonEntry
+        {
+            public TMP_Text Label;
+            public RectTransform Icon;
+            public RectTransform Indicator;
+            public float ExpandedIconY;
+            public float ExpandedIndicatorY;
+            public float LabelBaseAlpha;
+        }
+
+        struct BottomBarDividerEntry
+        {
+            public UnityEngine.UI.Image Image;
+            public float BaseAlpha;
+        }
+
+        RectTransform m_ToolbarBatteryItem;
+        TMP_Text m_ToolbarBatteryIcon;
+        RectTransform m_BottomBarHitbox;
+        VisionSurfaceEffect m_PanelGlassEffect;
+        float m_PanelBackgroundBaseAlpha = 0.80f;
+        float m_BottomBarExpand;
+        float m_BottomBarExpandVel;
+        float m_LastBottomBarHoverAt = float.NegativeInfinity;
+        float m_OpenedAt;
+        bool m_OutsideClickSubscribed;
+        readonly List<CanvasGroup> m_ToolbarItemGroups = new();
+        readonly List<BottomBarButtonEntry> m_BottomBarButtons = new();
+        readonly List<BottomBarDividerEntry> m_BottomBarDividers = new();
+        static readonly List<RectTransform> s_AvoidancePanels = new();
 
         // The panel's heading around the user, in degrees, whether it's turning to catch up and how fast,
         // and where the head is taken to be, following it smoothly.
@@ -134,38 +205,82 @@ namespace CardboardXR.Hands
         float m_LookDownYaw;
 
         RectTransform m_LookUpBar;
+        CanvasGroup m_LookUpCanvasGroup;
+        VisionSurfaceEffect m_LookUpGlassEffect;
+        RectTransform m_LookUpHitbox;
         RectTransform m_LookUpClockGroup;
+        RectTransform m_LookUpBatteryGroup;
+        RectTransform m_LookUpIconsGroup;
+        CanvasGroup m_LookUpIconsCanvasGroup;
         TMP_Text m_LookUpClockText;
+        TMP_Text m_LookUpBatteryIcon;
         TMP_Text m_LookUpBatteryText;
-        RectTransform m_LookUpDivider;
+        RectTransform m_LookUpRecGroup;
+        CanvasGroup m_LookUpRecCanvasGroup;
+        UnityEngine.UI.Image m_LookUpRecDot;
+        TMP_Text m_LookUpRecTimeText;
+        RectTransform m_LookUpRecControlsPill;
+        CanvasGroup m_LookUpRecControlsGroup;
+        M3Button m_LookUpRecPauseBtn;
+        M3Button m_LookUpRecStopBtn;
+        int m_LastRecSeconds = -1;
         M3Button m_LookUpAppsBtn;
         M3Button m_LookUpEnvBtn;
         M3Button m_LookUpEnvNextBtn;
         M3Button m_LookUpTorchBtn;
-        M3Button m_LookUpMediaBtn;
+        M3Button m_LookUpCleanBtn;
         M3Button m_LookUpNotifBtn;
+        M3Button m_LookUpControlCenterBtn;
         GameObject m_LookUpNotifBadge;
         TMP_Text m_LookUpNotifBadgeText;
+        RectTransform m_LookUpNotifDot;
+        UnityEngine.UI.Image m_LookUpNotifDotGlow;
+        RectTransform m_LookUpRestNotifDot;
+        UnityEngine.UI.Image m_LookUpRestNotifDotGlow;
         bool m_LookUpShown;
         float m_LookUpYaw;
+        bool m_LookUpFollowing;
+        float m_LookUpYawSpeed;
+        float m_LookUpExpandedWidth = 540f;
+        float m_CurrentLookUpPitchDeg = k_LookUpBarPitchDeg;
+        float m_TargetLookUpPitchDeg = k_LookUpBarPitchDeg;
+        float m_PillExpand;
+        float m_PillExpandVel;
+        float m_LastPillHoverAt = float.NegativeInfinity;
+        int m_LookUpLayer = -1;
+        GazePointer m_CachedGaze;
 
         Quaternion m_PalmRot = Quaternion.identity;
         bool m_HasPalmRot;
         int m_LastClockMinute = -1;
         int m_LastBatteryPercent = -2;
+        float m_LastBatteryLevel = -1f;
         bool m_LastBatteryCharging;
         float m_NextBatteryPollAt;
 
         static string s_ExtraLookDownIcon;
         static System.Action s_ExtraLookDownAction;
 
-        // Optional scene-specific callback invoked by the look-down "Centra" button.
+        // Optional scene-specific callback kept for legacy callers; global Recenter targets PhoneApps only.
         public static System.Action RecenterAction { get; set; }
+        // Registered by PhoneAppsDemo so Recenter only arranges open phone app windows.
+        public static System.Action PhoneAppsRecenterAction { get; set; }
 
         // Optional provider supplying locked head yaw from an already-docked look-up notification banner.
         public static System.Func<float?> PreferredLookUpYawProvider { get; set; }
         public static bool IsLookUpBarShown => s_Instance != null && s_Instance.m_LookUpShown;
         public static float LookUpBarYaw => s_Instance != null ? s_Instance.m_LookUpYaw : 0f;
+        public static Vector3 LookUpBarWorldPosition =>
+            s_Instance != null && s_Instance.m_LookUpBar != null ? s_Instance.m_LookUpBar.position : Vector3.zero;
+        public static bool HasLookUpBar => s_Instance != null && s_Instance.m_LookUpBar != null;
+
+        public static void RecenterAllGlobal()
+        {
+            if (s_Instance != null)
+                s_Instance.TriggerRecenterAll();
+            else
+                PhoneAppsRecenterAction?.Invoke();
+        }
 
         // Suppresses the palm Home gear/menu and normal look-down/look-up bars during VR SBS fullscreen mode.
         public static bool SuppressForFullscreen { get; set; }
@@ -173,6 +288,26 @@ namespace CardboardXR.Hands
 
         public bool IsOpen => m_Panel != null && M3Fade.IsShown(m_Panel.gameObject);
         public bool IsPalmMode => m_PalmMode;
+        public RectTransform PalmMenu => m_PalmMenu;
+        public M3Button PalmAppsButton => m_PalmAppsBtn;
+        public M3Button PalmNotifButton => m_PalmNotifBtn;
+        public M3Button PalmControlCenterButton => m_PalmControlCenterBtn;
+        public M3Button PalmEnvButton => m_PalmEnvBtn;
+        public RectTransform LookUpRecGroup => m_LookUpRecGroup;
+        public UnityEngine.UI.Image LookUpRecDot => m_LookUpRecDot;
+        public TMP_Text LookUpRecTimeText => m_LookUpRecTimeText;
+        public RectTransform LookUpRecControlsPill => m_LookUpRecControlsPill;
+        public M3Button LookUpRecPauseBtn => m_LookUpRecPauseBtn;
+        public M3Button LookUpRecStopBtn => m_LookUpRecStopBtn;
+        public RectTransform LookUpBatteryGroup => m_LookUpBatteryGroup;
+        public TMP_Text LookUpBatteryIcon => m_LookUpBatteryIcon;
+        public TMP_Text LookUpBatteryText => m_LookUpBatteryText;
+        public GameObject LookUpNotifDot => m_LookUpNotifDot != null ? m_LookUpNotifDot.gameObject : null;
+        public GameObject LookUpRestNotifDot => m_LookUpRestNotifDot != null ? m_LookUpRestNotifDot.gameObject : null;
+        public RectTransform ToolbarBatteryItem => m_ToolbarBatteryItem;
+        public GameObject CloseButtonObject => m_CloseButton;
+        public float BottomBarExpand => m_BottomBarExpand;
+        public float CurrentLookUpPitchDeg => m_CurrentLookUpPitchDeg;
 
         // Whether the panel is open, for PinchRouter: demos don't take pinches meanwhile.
         public static bool IsPanelOpen => s_Instance != null && s_Instance.IsOpen;
@@ -195,10 +330,102 @@ namespace CardboardXR.Hands
             if (m_Panel != null)
                 FloatingWindowHandle.Exclude(m_Panel);
             BuildDetachButton();
+            BuildPalmMenu();
             BuildLookDownButton();
             BuildLookUpBar();
             UiRenderQueue.ApplyRecursive(m_Panel, UiRenderQueue.k_PalmOverlayQueue);
             UiRenderQueue.ApplyRecursive(m_Button, UiRenderQueue.k_PalmOverlayQueue);
+        }
+
+        public void BuildPalmMenu()
+        {
+            if (m_PalmMenu != null)
+                return;
+
+            m_PalmMenu = M3.Canvas("Palm Quick Menu", null, new Vector2(k_PalmMenuWidth, k_PalmMenuHeight), 0.4f,
+                M3Theme.SurfaceContainerHigh, M3Theme.k_ShapePanel, style: VisionSurfaceStyle.Frosted);
+            m_PalmMenu.gameObject.AddComponent<GazeCanvas>();
+            FloatingWindowHandle.Exclude(m_PalmMenu);
+            if (gameObject.scene.IsValid() && m_PalmMenu.gameObject.scene != gameObject.scene)
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(m_PalmMenu.gameObject, gameObject.scene);
+
+            const float btnSize = 52f;
+            const float colX = 46f;
+            const float topBtnY = 44f;
+            const float botBtnY = -34f;
+            const float labelOffset = 38f;
+
+            m_PalmAppsBtn = M3.IconButton("Apps", m_PalmMenu, "apps", M3Button.Variant.Filled,
+                new Vector2(-colX, topBtnY), OnPalmAppsClicked, btnSize);
+            AddPalmMenuLabel("Apps Label", new Vector2(-colX, topBtnY - labelOffset), "Apps");
+
+            m_PalmNotifBtn = M3.IconButton("Notifiche", m_PalmMenu, "notifications", M3Button.Variant.Tonal,
+                new Vector2(colX, topBtnY), OnPalmNotifClicked, btnSize);
+            AddPalmMenuLabel("Notifiche Label", new Vector2(colX, topBtnY - labelOffset), "Notifiche");
+
+            var badgeImg = M3.Surface("Palm Unread Badge", (RectTransform)m_PalmNotifBtn.transform,
+                new Vector2(18f, 18f), new Vector2(20f, 20f), new Color(0.92f, 0.24f, 0.28f, 0.98f),
+                M3Theme.k_ShapeFull, raycastTarget: false, style: VisionSurfaceStyle.Glossy);
+            m_PalmNotifBadgeText = M3.Text("Count", badgeImg.rectTransform, "", M3Theme.Type.LabelLarge,
+                Vector2.zero, new Vector2(20f, 20f), Color.white, TextAlignmentOptions.Center);
+            m_PalmNotifBadgeText.fontSize = 10.5f;
+            m_PalmNotifBadge = badgeImg.gameObject;
+            m_PalmNotifBadge.SetActive(false);
+
+            m_PalmControlCenterBtn = M3.SpriteIconButton("Controllo", m_PalmMenu, M3Shapes.ControlCenterSwitches,
+                M3Button.Variant.Tonal, new Vector2(-colX, botBtnY), OnPalmControlCenterClicked, btnSize);
+            AddPalmMenuLabel("Controllo Label", new Vector2(-colX, botBtnY - labelOffset), "Controllo");
+
+            m_PalmEnvBtn = M3.IconButton("Ambienti", m_PalmMenu, "landscape", M3Button.Variant.Tonal,
+                new Vector2(colX, botBtnY), OnPalmEnvClicked, btnSize);
+            AddPalmMenuLabel("Ambienti Label", new Vector2(colX, botBtnY - labelOffset), "Ambienti");
+
+            UiRenderQueue.ApplyRecursive(m_PalmMenu, UiRenderQueue.k_PalmOverlayQueue);
+            m_PalmMenu.gameObject.SetActive(false);
+        }
+
+        void AddPalmMenuLabel(string objName, Vector2 pos, string labelText)
+        {
+            var txt = M3.Text(objName, m_PalmMenu, labelText, M3Theme.Type.LabelLarge,
+                pos, new Vector2(86f, 20f), M3Theme.OnSurface, TextAlignmentOptions.Center);
+            txt.fontSize = 11.5f;
+            txt.textWrappingMode = TextWrappingModes.NoWrap;
+        }
+
+        public void OnPalmAppsClicked()
+        {
+            ClosePalmMenu();
+            if (SettingsPanelHub.IsControlCenterOpen)
+                SettingsPanelHub.ToggleControlCenter();
+            if (SettingsPanelHub.IsNotificationCenterOpen)
+                SettingsPanelHub.ToggleNotificationCenter();
+            if (SettingsPanelHub.IsCleanConfirmOpen)
+                SettingsPanelHub.RequestCleanSpace();
+            SettingsPanelHub.OpenApps();
+        }
+
+        public void OnPalmNotifClicked()
+        {
+            ClosePalmMenu();
+            SettingsPanelHub.OpenNotificationCenter();
+        }
+
+        public void OnPalmControlCenterClicked()
+        {
+            ClosePalmMenu();
+            SettingsPanelHub.OpenControlCenter();
+        }
+
+        public void OnPalmEnvClicked()
+        {
+            ClosePalmMenu();
+            if (SettingsPanelHub.IsControlCenterOpen)
+                SettingsPanelHub.ToggleControlCenter();
+            if (SettingsPanelHub.IsNotificationCenterOpen)
+                SettingsPanelHub.ToggleNotificationCenter();
+            if (SettingsPanelHub.IsCleanConfirmOpen)
+                SettingsPanelHub.RequestCleanSpace();
+            SettingsPanelHub.OpenEnvironments();
         }
 
         void CaptureNormalScales()
@@ -249,6 +476,320 @@ namespace CardboardXR.Hands
             m_PalmReorderButton = M3.IconButton("Palm Reorder", m_Panel, "swap_horiz", M3Button.Variant.Tonal,
                 new Vector2(114f, 0f), () => SettingsPanelHub.ToggleReorder(), 46f);
             m_PalmReorderButton.gameObject.SetActive(false);
+
+            BuildTrashBar();
+
+            M3LocalizedText.AttachToHierarchy(m_Panel);
+
+            if (m_CloseButton != null)
+                m_CloseButton.SetActive(false);
+            SetupBottomBarVisualsAndBattery();
+        }
+
+        public static RectTransform ActiveTrashBarRect =>
+            s_Instance != null && s_Instance.IsTrashBarShown ? s_Instance.m_TrashBarRoot : null;
+
+        public bool IsTrashBarShown =>
+            m_TrashBarRoot != null && m_TrashBarRoot.gameObject.activeInHierarchy;
+
+        void BuildTrashBar()
+        {
+            if (m_Panel == null || m_TrashBarRoot != null)
+                return;
+            var red = new Color(0.84f, 0.19f, 0.22f, 0.96f);
+            m_TrashBarButton = M3.Button("Bottom Trash Bin", m_Panel, "Elimina", M3Button.Variant.Filled,
+                Vector2.zero, SettingsPanelHub.RequestTrashDrop, "delete", 224f);
+            m_TrashBarRoot = m_TrashBarButton.GetComponent<RectTransform>();
+            m_TrashBarBg = m_TrashBarButton.GetComponent<UnityEngine.UI.Image>();
+            if (m_TrashBarBg != null)
+                m_TrashBarBg.color = red;
+            m_TrashBarRoot.gameObject.SetActive(false);
+        }
+
+        void SyncTrashBarState()
+        {
+            if (m_Panel == null)
+                return;
+            var showTrash = !m_PalmMode && SettingsPanelHub.IsTrashBarActive;
+            if (m_TrashBarRoot != null)
+                m_TrashBarRoot.gameObject.SetActive(showTrash);
+
+            var hideToolbar = m_PalmMode || showTrash;
+            if (m_PanelBackground != null)
+                m_PanelBackground.enabled = !hideToolbar;
+            SetToolbarHiddenForPalm(hideToolbar);
+            if (m_Toolbar != null)
+            {
+                m_Toolbar.enabled = !hideToolbar;
+                if (!hideToolbar)
+                    m_Toolbar.Layout();
+            }
+            if (showTrash)
+            {
+                m_Panel.sizeDelta = new Vector2(232f, 68f);
+                ApplyTrashHoverVisuals(SettingsPanelHub.IsTrashHovered, immediate: false);
+            }
+            else if (!m_PalmMode)
+            {
+                ApplyBottomBarVisuals(m_BottomBarExpand);
+            }
+        }
+
+        void OnTrashBarActiveChanged(bool _) => SyncTrashBarState();
+
+        void OnTrashHoveredChanged(bool hovered) => ApplyTrashHoverVisuals(hovered, immediate: false);
+
+        void ApplyTrashHoverVisuals(bool hovered, bool immediate)
+        {
+            if (m_TrashBarBg != null)
+            {
+                m_TrashBarBg.color = hovered
+                    ? new Color(0.95f, 0.22f, 0.25f, 1f)
+                    : new Color(0.84f, 0.19f, 0.22f, 0.96f);
+            }
+            if (immediate && m_TrashBarRoot != null)
+            {
+                m_TrashBarScale = hovered ? 1.14f : 1f;
+                m_TrashBarRoot.localScale = Vector3.one * m_TrashBarScale;
+            }
+        }
+
+        public static float ComputeBottomBarOpacity(float expand01) =>
+            Mathf.Lerp(k_BottomBarRestOpacity, k_BottomBarExpandedOpacity, Mathf.Clamp01(expand01));
+
+        void SetupBottomBarVisualsAndBattery()
+        {
+            if (m_Panel == null)
+                return;
+
+            m_PanelGlassEffect = m_Panel.GetComponent<VisionSurfaceEffect>();
+            if (m_PanelBackground != null)
+                m_PanelBackgroundBaseAlpha = m_PanelBackground.color.a > 0.05f ? m_PanelBackground.color.a : 0.80f;
+
+            if (m_ToolbarClockText != null)
+            {
+                var clkRt = m_ToolbarClockText.rectTransform;
+                clkRt.anchoredPosition = Vector2.zero;
+                clkRt.sizeDelta = new Vector2(64f, 26f);
+            }
+
+            if (m_ToolbarBatteryText != null && m_Toolbar != null && m_ToolbarBatteryItem == null)
+            {
+                m_ToolbarBatteryItem = M3.Group("Battery", m_Panel, Vector2.zero, new Vector2(68f, 56f));
+                m_ToolbarBatteryIcon = M3.Icon("Battery Icon", m_ToolbarBatteryItem, "battery_std", 15f,
+                    new Vector2(-19f, 0f), M3Theme.OnSurfaceVariant);
+                var batRt = m_ToolbarBatteryText.rectTransform;
+                batRt.SetParent(m_ToolbarBatteryItem, false);
+                batRt.anchoredPosition = new Vector2(11f, 0f);
+                batRt.sizeDelta = new Vector2(44f, 24f);
+
+                var rightDiv = M3.Surface("Divider 4", m_Panel, new Vector2(0f, 2f), new Vector2(1f, 30f),
+                    M3Theme.OutlineVariant, 0f, raycastTarget: false, style: VisionSurfaceStyle.Pure);
+                m_Toolbar.AppendItem(m_ToolbarBatteryItem, 4, rightDiv);
+                m_ToolbarChildren.Add(m_ToolbarBatteryItem.gameObject);
+                m_ToolbarChildren.Add(rightDiv.gameObject);
+            }
+
+            if (m_BottomBarHitbox == null)
+            {
+                var hit = M3.Surface("Bottom Hover Hitbox", m_Panel, Vector2.zero,
+                    m_Panel.sizeDelta + new Vector2(28f, 28f), Color.clear,
+                    M3Theme.k_ShapeFull, raycastTarget: true, style: VisionSurfaceStyle.Pure);
+                m_BottomBarHitbox = hit.rectTransform;
+                m_BottomBarHitbox.SetAsFirstSibling();
+                m_ToolbarChildren.Add(m_BottomBarHitbox.gameObject);
+            }
+
+            m_ToolbarItemGroups.Clear();
+            m_BottomBarButtons.Clear();
+            m_BottomBarDividers.Clear();
+            if (m_Toolbar != null)
+            {
+                var items = m_Toolbar.Items;
+                if (items != null)
+                {
+                    for (var i = 0; i < items.Length; i++)
+                    {
+                        var item = items[i];
+                        if (item == null)
+                            continue;
+                        var cg = item.GetComponent<CanvasGroup>();
+                        if (cg == null)
+                            cg = item.gameObject.AddComponent<CanvasGroup>();
+                        m_ToolbarItemGroups.Add(cg);
+
+                        var labelTf = item.Find("Label");
+                        var iconTf = item.Find("Icon") as RectTransform;
+                        var indicatorTf = item.Find("Indicator") as RectTransform;
+                        if (labelTf != null || iconTf != null || indicatorTf != null)
+                        {
+                            var labelTmp = labelTf != null ? labelTf.GetComponent<TMP_Text>() : null;
+                            m_BottomBarButtons.Add(new BottomBarButtonEntry
+                            {
+                                Label = labelTmp,
+                                Icon = iconTf,
+                                Indicator = indicatorTf,
+                                ExpandedIconY = iconTf != null ? iconTf.anchoredPosition.y : 10f,
+                                ExpandedIndicatorY = indicatorTf != null ? indicatorTf.anchoredPosition.y : 10f,
+                                LabelBaseAlpha = labelTmp != null ? labelTmp.color.a : 1f,
+                            });
+                        }
+                    }
+                }
+
+                var divs = m_Toolbar.Dividers;
+                if (divs != null)
+                {
+                    for (var i = 0; i < divs.Length; i++)
+                    {
+                        if (divs[i] == null)
+                            continue;
+                        m_BottomBarDividers.Add(new BottomBarDividerEntry
+                        {
+                            Image = divs[i],
+                            BaseAlpha = divs[i].color.a > 0.01f ? divs[i].color.a : 0.25f,
+                        });
+                    }
+                }
+            }
+
+            ApplyBottomBarVisuals(0f);
+        }
+
+        public void RefreshBottomBarVisualsForTesting(float expand01)
+        {
+            m_BottomBarExpand = Mathf.Clamp01(expand01);
+            ApplyBottomBarVisuals(m_BottomBarExpand);
+        }
+
+        void ApplyBottomBarVisuals(float expand01)
+        {
+            if (m_Panel == null || m_PalmMode || IsTrashBarShown)
+                return;
+
+            var clamped = Mathf.Clamp01(expand01);
+            if (m_Toolbar != null)
+            {
+                m_Toolbar.SetMetrics(
+                    Mathf.Lerp(k_BottomBarRestItemWidth, k_BottomBarExpandedItemWidth, clamped),
+                    Mathf.Lerp(k_BottomBarRestPadding, k_BottomBarExpandedPadding, clamped),
+                    Mathf.Lerp(k_BottomBarRestDividerGap, k_BottomBarExpandedDividerGap, clamped));
+            }
+
+            var barH = Mathf.Lerp(k_BottomBarRestHeight, k_BottomBarExpandedHeight, clamped);
+            m_Panel.sizeDelta = new Vector2(m_Panel.sizeDelta.x, barH);
+
+            var opacity = ComputeBottomBarOpacity(clamped);
+            if (m_PanelBackground != null && m_PanelBackground.enabled)
+            {
+                var bgc = m_PanelBackground.color;
+                bgc.a = Mathf.Lerp(k_BottomBarRestOpacity, m_PanelBackgroundBaseAlpha, clamped);
+                m_PanelBackground.color = bgc;
+            }
+            if (m_PanelGlassEffect != null)
+            {
+                m_PanelGlassEffect.RimStrength = Mathf.Lerp(0.48f, 1.35f, clamped);
+                m_PanelGlassEffect.SheenStrength = Mathf.Lerp(0.45f, 1.05f, clamped);
+            }
+
+            for (var i = 0; i < m_ToolbarItemGroups.Count; i++)
+            {
+                var cg = m_ToolbarItemGroups[i];
+                if (cg != null)
+                    cg.alpha = opacity;
+            }
+
+            var divScale = opacity / k_BottomBarExpandedOpacity;
+            for (var i = 0; i < m_BottomBarDividers.Count; i++)
+            {
+                var d = m_BottomBarDividers[i];
+                if (d.Image == null)
+                    continue;
+                var c = d.Image.color;
+                c.a = d.BaseAlpha * divScale;
+                d.Image.color = c;
+            }
+
+            var labelAlpha = Mathf.Clamp01((clamped - 0.25f) / 0.75f);
+            for (var i = 0; i < m_BottomBarButtons.Count; i++)
+            {
+                var b = m_BottomBarButtons[i];
+                if (b.Label != null)
+                {
+                    b.Label.gameObject.SetActive(labelAlpha > 0.02f);
+                    var lc = b.Label.color;
+                    lc.a = b.LabelBaseAlpha * labelAlpha;
+                    b.Label.color = lc;
+                }
+                if (b.Icon != null)
+                {
+                    var p = b.Icon.anchoredPosition;
+                    p.y = Mathf.Lerp(0f, b.ExpandedIconY, clamped);
+                    b.Icon.anchoredPosition = p;
+                }
+                if (b.Indicator != null)
+                {
+                    var p = b.Indicator.anchoredPosition;
+                    p.y = Mathf.Lerp(0f, b.ExpandedIndicatorY, clamped);
+                    b.Indicator.anchoredPosition = p;
+                }
+            }
+
+            if (m_BottomBarHitbox != null)
+                m_BottomBarHitbox.sizeDelta = m_Panel.sizeDelta + new Vector2(28f, 28f);
+        }
+
+        bool IsGazeOnBottomBar(GameObject target)
+        {
+            if (target == null || m_Panel == null)
+                return false;
+            var tr = target.transform;
+            if (m_Above != null && tr.IsChildOf(m_Above))
+                return false;
+            return tr.IsChildOf(m_Panel);
+        }
+
+        void SubscribeOutsideClose(bool subscribe)
+        {
+            if (m_OutsideClickSubscribed == subscribe)
+                return;
+            m_OutsideClickSubscribed = subscribe;
+            if (subscribe)
+            {
+                GazePointer.EmptySpaceClicked += OnOutsidePanelEmptyClick;
+                GazePointer.AnyTriggerDown += OnAnyTriggerWhilePanelOpen;
+            }
+            else
+            {
+                GazePointer.EmptySpaceClicked -= OnOutsidePanelEmptyClick;
+                GazePointer.AnyTriggerDown -= OnAnyTriggerWhilePanelOpen;
+            }
+        }
+
+        void OnOutsidePanelEmptyClick()
+        {
+            if (!IsOpen || m_PalmMode)
+                return;
+            if (Time.unscaledTime - m_OpenedAt < k_OutsideCloseGuardSeconds)
+                return;
+            Close();
+        }
+
+        void OnAnyTriggerWhilePanelOpen()
+        {
+            if (!IsOpen || m_PalmMode || WatchGrabController.IsBusy)
+                return;
+            if (Time.unscaledTime - m_OpenedAt < k_OutsideCloseGuardSeconds)
+                return;
+            if (SettingsPanelHub.IsControlCenterOpen || SettingsPanelHub.IsNotificationCenterOpen ||
+                SettingsPanelHub.IsCleanConfirmOpen || SettingsPanelHub.IsCoolingConfirmOpen)
+                return;
+            var target = m_CachedGaze != null ? m_CachedGaze.Target : null;
+            if (target == null)
+                return;
+            if (IsOnPanel(target) || IsLookUpTarget(target) || target.name.Contains("EnvSearch", StringComparison.OrdinalIgnoreCase))
+                return;
+            Close();
         }
 
         void BuildLookDownButton()
@@ -271,40 +812,119 @@ namespace CardboardXR.Hands
             m_LookDownButton.gameObject.SetActive(false);
         }
 
+        public static void StepDynamicPillSpring(ref float value, ref float velocity, float target, float dt,
+            float stiffness = 220f, float damping = 22f)
+        {
+            var remaining = Mathf.Max(0f, dt);
+            while (remaining > 0f)
+            {
+                var step = Mathf.Min(remaining, 1f / 120f);
+                var force = (target - value) * stiffness - velocity * damping;
+                velocity += force * step;
+                value += velocity * step;
+                remaining -= step;
+            }
+        }
+
+        public static float ComputeDynamicPillOpacity(float expand01, bool cinemaMode = false)
+        {
+            var rest = cinemaMode ? k_PillCinemaRestOpacity : k_PillRestOpacity;
+            return Mathf.Lerp(rest, k_PillExpandedOpacity, Mathf.Clamp01(expand01));
+        }
+
+        public static float ComputePillRestWidth(bool recordingActive) =>
+            recordingActive ? k_PillRestRecordingWidth : k_PillRestWidth;
+
+        public static float ComputeRecordingDotAlpha(bool paused, float unscaledTime)
+        {
+            if (paused)
+                return 0.95f;
+            return 0.22f + 0.78f * (0.5f + 0.5f * Mathf.Sin(unscaledTime * Mathf.PI * 2f));
+        }
+
+        public static float ComputeLowBatteryPulse(float batteryLevel01, bool charging, float unscaledTime)
+        {
+            if (charging || batteryLevel01 < 0f || batteryLevel01 >= k_LowBatteryThreshold)
+                return 0f;
+            var phase = Mathf.Repeat(unscaledTime, k_LowBatteryPulsePeriodSeconds);
+            if (phase >= 0.75f)
+                return 0f;
+            return Mathf.Sin((phase / 0.75f) * Mathf.PI);
+        }
+
+        public static void ComputeDynamicPillHitbox(Vector2 pillSize, bool expanded, out Vector2 hitboxSize, out Vector2 hitboxOffset,
+            bool recordingActive = false)
+        {
+            if (expanded)
+            {
+                var extraDown = recordingActive ? 66f : 0f;
+                hitboxSize = pillSize + new Vector2(44f, 68f + extraDown);
+                hitboxOffset = new Vector2(0f, -22f - extraDown * 0.5f);
+            }
+            else
+            {
+                hitboxSize = pillSize + new Vector2(24f, 24f);
+                hitboxOffset = Vector2.zero;
+            }
+        }
+
         void BuildLookUpBar()
         {
-            m_LookUpBar = M3.Canvas("Look Up Quick Bar", null, new Vector2(465f, 72f), k_LookUpBarDistance,
-                M3Theme.SurfaceContainerHigh, M3Theme.k_ShapeFull);
+            var topBarSurface = M3Theme.WithAlpha(M3Theme.SurfaceContainerHigh, 0.92f);
+            m_LookUpBar = M3.Canvas("Look Up Quick Bar", null, new Vector2(k_PillRestWidth, k_PillRestHeight),
+                k_LookUpBarDistance, topBarSurface, M3Theme.k_ShapeFull);
+            if (m_LookUpBar.TryGetComponent<M3Fade>(out var fade))
+                fade.enabled = false;
+            m_LookUpCanvasGroup = m_LookUpBar.GetComponent<CanvasGroup>();
+            if (m_LookUpCanvasGroup == null)
+                m_LookUpCanvasGroup = m_LookUpBar.gameObject.AddComponent<CanvasGroup>();
+            m_LookUpGlassEffect = m_LookUpBar.GetComponent<VisionSurfaceEffect>();
             m_LookUpBar.gameObject.AddComponent<GazeCanvas>();
             FloatingWindowHandle.Exclude(m_LookUpBar);
 
-            m_LookUpClockGroup = M3.Group("Clock", m_LookUpBar, Vector2.zero, new Vector2(80f, 56f));
+            // Invisible gaze attraction / anti-frustration hysteresis hitbox (grows downward when expanded).
+            var hitImg = M3.Surface("Hover Hitbox", m_LookUpBar, Vector2.zero,
+                new Vector2(k_PillRestWidth + 24f, k_PillRestHeight + 24f), Color.clear,
+                M3Theme.k_ShapeFull, raycastTarget: true, style: VisionSurfaceStyle.Pure);
+            m_LookUpHitbox = hitImg.rectTransform;
+            m_LookUpHitbox.SetAsFirstSibling();
+
+            // Left edge: live clock ("10:24").
+            m_LookUpClockGroup = M3.Group("Clock", m_LookUpBar, new Vector2(-40f, 0f), new Vector2(72f, 36f));
             m_LookUpClockText = M3.Text("Clock Time", m_LookUpClockGroup, DateTime.Now.ToString("HH:mm"),
-                M3Theme.Type.TitleMedium, new Vector2(0f, 9f), new Vector2(78f, 28f), M3Theme.OnSurface, TextAlignmentOptions.Center);
-            m_LookUpClockText.fontSize = 19f;
+                M3Theme.Type.TitleMedium, Vector2.zero, new Vector2(70f, 28f), M3Theme.OnSurface, TextAlignmentOptions.Center);
+            m_LookUpClockText.fontSize = 18.5f;
             m_LookUpClockText.textWrappingMode = TextWrappingModes.NoWrap;
 
-            m_LookUpBatteryText = M3.Text("Battery Level", m_LookUpClockGroup, "", M3Theme.Type.LabelLarge,
-                new Vector2(0f, -13f), new Vector2(78f, 20f), M3Theme.OnSurfaceVariant, TextAlignmentOptions.Center);
-            m_LookUpBatteryText.fontSize = 12.5f;
+            // Right edge: battery icon + percentage ("84%").
+            m_LookUpBatteryGroup = M3.Group("Battery", m_LookUpBar, new Vector2(40f, 0f), new Vector2(76f, 36f));
+            m_LookUpBatteryIcon = M3.Icon("Battery Icon", m_LookUpBatteryGroup, "battery_std", 16f,
+                new Vector2(-21f, 0f), M3Theme.OnSurfaceVariant);
+            m_LookUpBatteryText = M3.Text("Battery Level", m_LookUpBatteryGroup, "", M3Theme.Type.LabelLarge,
+                new Vector2(11f, 0f), new Vector2(48f, 24f), M3Theme.OnSurfaceVariant, TextAlignmentOptions.Center);
+            m_LookUpBatteryText.fontSize = 14.5f;
             m_LookUpBatteryText.textWrappingMode = TextWrappingModes.NoWrap;
 
-            var divImg = M3.Surface("Divider", m_LookUpBar, Vector2.zero, new Vector2(1f, 34f),
-                M3Theme.OutlineVariant, 0f, raycastTarget: false, style: VisionSurfaceStyle.Pure);
-            m_LookUpDivider = divImg.rectTransform;
+            // Center action icons: fade & scale smoothly in during hover/gaze expansion.
+            m_LookUpIconsGroup = M3.Group("Center Icons", m_LookUpBar, Vector2.zero, new Vector2(400f, 56f));
+            m_LookUpIconsCanvasGroup = m_LookUpIconsGroup.gameObject.AddComponent<CanvasGroup>();
+            m_LookUpIconsCanvasGroup.alpha = 0f;
+            m_LookUpIconsCanvasGroup.interactable = false;
+            m_LookUpIconsCanvasGroup.blocksRaycasts = false;
+            m_LookUpIconsGroup.localScale = Vector3.one * 0.45f;
 
-            m_LookUpAppsBtn = M3.IconButton("Apps", m_LookUpBar, "apps", M3Button.Variant.Filled,
+            m_LookUpAppsBtn = M3.IconButton("Apps", m_LookUpIconsGroup, "apps", M3Button.Variant.Filled,
                 Vector2.zero, OnLookUpAppsClicked, 48f);
-            m_LookUpEnvBtn = M3.IconButton("Ambienti", m_LookUpBar, "landscape", M3Button.Variant.Tonal,
+            m_LookUpEnvBtn = M3.IconButton("Ambienti", m_LookUpIconsGroup, "landscape", M3Button.Variant.Tonal,
                 Vector2.zero, OnLookUpEnvClicked, 48f);
-            m_LookUpEnvNextBtn = M3.IconButton("Esci dall'ambiente", m_LookUpBar, "view_in_ar", M3Button.Variant.Tonal,
+            m_LookUpEnvNextBtn = M3.IconButton("Esci dall'ambiente", m_LookUpIconsGroup, "view_in_ar", M3Button.Variant.Tonal,
                 Vector2.zero, OnLookUpEnvExitClicked, 48f);
             m_LookUpEnvNextBtn.gameObject.SetActive(false);
-            m_LookUpTorchBtn = M3.IconButton("Torcia", m_LookUpBar, "flashlight_on", M3Button.Variant.Tonal,
+            m_LookUpTorchBtn = M3.IconButton("Torcia", m_LookUpIconsGroup, "flashlight_on", M3Button.Variant.Tonal,
                 Vector2.zero, OnLookUpTorchClicked, 48f);
-            m_LookUpMediaBtn = M3.IconButton("Media", m_LookUpBar, "music_note", M3Button.Variant.Tonal,
-                Vector2.zero, OnLookUpMediaClicked, 48f);
-            m_LookUpNotifBtn = M3.IconButton("Notifiche", m_LookUpBar, "notifications", M3Button.Variant.Tonal,
+            m_LookUpCleanBtn = M3.IconButton("Pulisci", m_LookUpIconsGroup, "delete", M3Button.Variant.Tonal,
+                Vector2.zero, OnLookUpCleanClicked, 48f);
+            m_LookUpNotifBtn = M3.IconButton("Notifiche", m_LookUpIconsGroup, "notifications", M3Button.Variant.Tonal,
                 Vector2.zero, OnLookUpNotifClicked, 48f);
 
             var badgeImg = M3.Surface("Unread Badge", (RectTransform)m_LookUpNotifBtn.transform,
@@ -316,9 +936,71 @@ namespace CardboardXR.Hands
             m_LookUpNotifBadge = badgeImg.gameObject;
             m_LookUpNotifBadge.SetActive(false);
 
+            // Luminous unread dot beside the notifications bell icon.
+            m_LookUpNotifDotGlow = M3.Surface("Luminous Notif Glow", (RectTransform)m_LookUpNotifBtn.transform,
+                new Vector2(-17f, 15f), new Vector2(18f, 18f), new Color(0.28f, 0.84f, 1f, 0.42f),
+                M3Theme.k_ShapeFull, raycastTarget: false, style: VisionSurfaceStyle.Pure);
+            m_LookUpNotifDot = m_LookUpNotifDotGlow.rectTransform;
+            M3.Surface("Luminous Notif Core", m_LookUpNotifDot, Vector2.zero, new Vector2(9f, 9f),
+                new Color(0.55f, 0.94f, 1f, 1f), M3Theme.k_ShapeFull, raycastTarget: false, style: VisionSurfaceStyle.Pure);
+            m_LookUpNotifDot.gameObject.SetActive(false);
+
+            // Compact luminous unread dot visible directly on the resting Dynamic Pill.
+            m_LookUpRestNotifDotGlow = M3.Surface("Rest Luminous Notif Glow", m_LookUpBar,
+                new Vector2(0f, 17f), new Vector2(14f, 14f), new Color(0.28f, 0.84f, 1f, 0.45f),
+                M3Theme.k_ShapeFull, raycastTarget: false, style: VisionSurfaceStyle.Pure);
+            m_LookUpRestNotifDot = m_LookUpRestNotifDotGlow.rectTransform;
+            M3.Surface("Rest Luminous Notif Core", m_LookUpRestNotifDot, Vector2.zero, new Vector2(7f, 7f),
+                new Color(0.60f, 0.95f, 1f, 1f), M3Theme.k_ShapeFull, raycastTarget: false, style: VisionSurfaceStyle.Pure);
+            m_LookUpRestNotifDot.gameObject.SetActive(false);
+
+            m_LookUpControlCenterBtn = M3.SpriteIconButton("Control Center", m_LookUpIconsGroup,
+                M3Shapes.ControlCenterSwitches, M3Button.Variant.Tonal, Vector2.zero, OnLookUpControlCenterClicked, 48f);
+
+            // Center rest recording pill indicator (blinking red dot + elapsed MM:SS while recording).
+            m_LookUpRecGroup = M3.Group("Recording Indicator", m_LookUpBar, Vector2.zero, new Vector2(92f, 34f));
+            m_LookUpRecCanvasGroup = m_LookUpRecGroup.gameObject.AddComponent<CanvasGroup>();
+            m_LookUpRecCanvasGroup.interactable = false;
+            m_LookUpRecCanvasGroup.blocksRaycasts = false;
+            m_LookUpRecDot = M3.Surface("Rec Dot", m_LookUpRecGroup, new Vector2(-28f, 0f), new Vector2(11f, 11f),
+                new Color(1f, 0.20f, 0.20f, 1f), M3Theme.k_ShapeFull, raycastTarget: false, style: VisionSurfaceStyle.Pure);
+            m_LookUpRecTimeText = M3.Text("Rec Time", m_LookUpRecGroup, "00:00", M3Theme.Type.LabelLarge,
+                new Vector2(11f, 0f), new Vector2(62f, 24f), new Color(1f, 0.92f, 0.92f, 1f), TextAlignmentOptions.Center);
+            m_LookUpRecTimeText.fontSize = 14.5f;
+            m_LookUpRecTimeText.textWrappingMode = TextWrappingModes.NoWrap;
+            m_LookUpRecGroup.gameObject.SetActive(false);
+
+            // Secondary floating recording pill displayed underneath when looking up during a recording.
+            m_LookUpRecControlsPill = M3.Surface("Recording Controls Pill", m_LookUpBar, new Vector2(0f, -66f),
+                new Vector2(128f, 56f), M3Theme.WithAlpha(M3Theme.SurfaceContainerHigh, 0.92f), M3Theme.k_ShapeFull,
+                raycastTarget: true, style: VisionSurfaceStyle.Frosted).rectTransform;
+            m_LookUpRecControlsGroup = m_LookUpRecControlsPill.gameObject.AddComponent<CanvasGroup>();
+            m_LookUpRecPauseBtn = M3.IconButton("Pause Record", m_LookUpRecControlsPill, "pause", M3Button.Variant.Tonal,
+                new Vector2(-29f, 0f), OnLookUpRecPauseClicked, 42f);
+            m_LookUpRecStopBtn = M3.IconButton("Stop Record", m_LookUpRecControlsPill, "stop", M3Button.Variant.Tonal,
+                new Vector2(29f, 0f), OnLookUpRecStopClicked, 42f);
+            if (m_LookUpRecStopBtn.IconGraphic != null)
+                m_LookUpRecStopBtn.IconGraphic.gameObject.SetActive(false);
+            M3.Surface("Stop Square", (RectTransform)m_LookUpRecStopBtn.transform, Vector2.zero, new Vector2(18f, 18f),
+                new Color(0.95f, 0.20f, 0.20f, 1f), 4f, raycastTarget: false, style: VisionSurfaceStyle.Pure);
+            m_LookUpRecControlsPill.gameObject.SetActive(false);
+
             RefreshLookUpLayout();
+            ApplyDynamicPillVisuals(0f, expandedHitbox: false);
             UiRenderQueue.ApplyRecursive(m_LookUpBar, UiRenderQueue.k_PalmOverlayQueue);
             m_LookUpBar.gameObject.SetActive(false);
+        }
+
+        void OnLookUpRecPauseClicked()
+        {
+            ScreenRecorderController.TogglePauseGlobal();
+            SyncRecordingVisuals();
+        }
+
+        void OnLookUpRecStopClicked()
+        {
+            ScreenRecorderController.StopGlobal();
+            SyncRecordingVisuals();
         }
 
         // Registers an optional extra circular icon button beside Apps, Recenter & Stow when looking down
@@ -370,9 +1052,9 @@ namespace CardboardXR.Hands
 
         void RefreshLookUpLayout()
         {
-            if (m_LookUpBar == null || m_LookUpAppsBtn == null || m_LookUpEnvBtn == null ||
+            if (m_LookUpBar == null || m_LookUpIconsGroup == null || m_LookUpAppsBtn == null || m_LookUpEnvBtn == null ||
                 m_LookUpEnvNextBtn == null || m_LookUpTorchBtn == null ||
-                m_LookUpMediaBtn == null || m_LookUpNotifBtn == null)
+                m_LookUpCleanBtn == null || m_LookUpNotifBtn == null || m_LookUpControlCenterBtn == null)
                 return;
 
             var hasEnv = EnvironmentManager.IsIsolated;
@@ -385,19 +1067,17 @@ namespace CardboardXR.Hands
             if (hasEnv)
                 active.Add(m_LookUpEnvNextBtn);
             active.Add(m_LookUpTorchBtn);
-            active.Add(m_LookUpMediaBtn);
+            active.Add(m_LookUpCleanBtn);
             active.Add(m_LookUpNotifBtn);
+            active.Add(m_LookUpControlCenterBtn);
 
-            const float step = 56f;
-            var totalW = 129f + active.Count * step;
-            m_LookUpBar.sizeDelta = new Vector2(totalW, 72f);
-            var left = -totalW * 0.5f + 16f;
-            if (m_LookUpClockGroup != null)
-                m_LookUpClockGroup.anchoredPosition = new Vector2(left + 40f, 0f);
-            if (m_LookUpDivider != null)
-                m_LookUpDivider.anchoredPosition = new Vector2(left + 92.5f, 0f);
+            const float step = 54f;
+            const float sidePadding = 196f;
+            var iconsSpan = active.Count * step;
+            m_LookUpIconsGroup.sizeDelta = new Vector2(iconsSpan, 56f);
+            m_LookUpExpandedWidth = sidePadding + iconsSpan;
 
-            var startX = left + 129f;
+            var startX = -(active.Count - 1) * step * 0.5f;
             for (var i = 0; i < active.Count; i++)
                 ((RectTransform)active[i].transform).anchoredPosition = new Vector2(startX + i * step, 0f);
 
@@ -406,13 +1086,19 @@ namespace CardboardXR.Hands
 
         void OnLookUpAppsClicked()
         {
-            ShowLookUpBar(false);
+            if (SettingsPanelHub.IsControlCenterOpen)
+                SettingsPanelHub.ToggleControlCenter();
+            if (SettingsPanelHub.IsNotificationCenterOpen)
+                SettingsPanelHub.ToggleNotificationCenter();
             SettingsPanelHub.OpenApps();
         }
 
         void OnLookUpEnvClicked()
         {
-            ShowLookUpBar(false);
+            if (SettingsPanelHub.IsControlCenterOpen)
+                SettingsPanelHub.ToggleControlCenter();
+            if (SettingsPanelHub.IsNotificationCenterOpen)
+                SettingsPanelHub.ToggleNotificationCenter();
             SettingsPanelHub.OpenEnvironments();
         }
 
@@ -428,17 +1114,18 @@ namespace CardboardXR.Hands
             SyncQuickToggleStates();
         }
 
-        void OnLookUpMediaClicked()
+        void OnLookUpCleanClicked()
         {
-            ShowLookUpBar(false);
-            SettingsPanelHub.OpenMediaPanel();
+            if (SettingsPanelHub.IsControlCenterOpen)
+                SettingsPanelHub.ToggleControlCenter();
+            if (SettingsPanelHub.IsNotificationCenterOpen)
+                SettingsPanelHub.ToggleNotificationCenter();
+            SettingsPanelHub.RequestCleanSpace();
         }
 
-        void OnLookUpNotifClicked()
-        {
-            ShowLookUpBar(false);
-            SettingsPanelHub.OpenNotificationCenter();
-        }
+        void OnLookUpNotifClicked() => SettingsPanelHub.ToggleNotificationCenter();
+
+        void OnLookUpControlCenterClicked() => SettingsPanelHub.ToggleControlCenter();
 
         void RefreshLookDownStowButton()
         {
@@ -469,13 +1156,17 @@ namespace CardboardXR.Hands
         {
             ShowLookDown(false);
             Debug.Log("[Settings] Clicked look-down Recenter All button");
+            TriggerRecenterAll();
+        }
+
+        void TriggerRecenterAll()
+        {
             WatchGrabController.Release();
             var gaze = m_Fusion != null ? m_Fusion.GetComponentInChildren<GazePointer>() : null;
             if (gaze != null)
                 gaze.CursorAnglesDeg = Vector2.zero;
-            FloatingWindowHandle.RestoreClosedPanels();
 
-            if (IsOpen)
+            if (IsOpen && m_Fusion != null)
             {
                 m_PanelYaw = HeadYaw();
                 m_PanelPitchOffset = 0f;
@@ -485,13 +1176,8 @@ namespace CardboardXR.Hands
                 PlacePanel();
             }
 
-            if (RecenterAction != null)
-            {
-                RecenterAction.Invoke();
-                return;
-            }
-
-            RecenterActiveCanvases();
+            // Only recenter open Phone App windows; leave room paintings, objects, and other windows anchored.
+            PhoneAppsRecenterAction?.Invoke();
         }
 
         void RecenterActiveCanvases()
@@ -546,8 +1232,9 @@ namespace CardboardXR.Hands
             target.transform.IsChildOf(s_Instance.m_LookUpBar);
 
         public static bool IsPalmButtonTarget(GameObject target) =>
-            s_Instance != null && s_Instance.m_Button != null && target != null &&
-            target.transform.IsChildOf(s_Instance.m_Button);
+            s_Instance != null && target != null &&
+            ((s_Instance.m_Button != null && target.transform.IsChildOf(s_Instance.m_Button)) ||
+             (s_Instance.m_PalmMenu != null && target.transform.IsChildOf(s_Instance.m_PalmMenu)));
 
         public static bool IsOnPanel(GameObject target)
         {
@@ -590,7 +1277,8 @@ namespace CardboardXR.Hands
             s_Instance.m_Center = headPosition;
             s_Instance.m_PanelYaw += deltaYawDeg;
             s_Instance.m_PanelPitchOffset = Mathf.Clamp(s_Instance.m_PanelPitchOffset + deltaPitchDeg, -35f, 45f);
-            s_Instance.m_Distance = Mathf.Clamp(s_Instance.m_Distance + deltaDistMeters, 0.55f, 2.40f);
+            s_Instance.m_Distance = Mathf.Clamp(s_Instance.m_Distance + deltaDistMeters,
+                WatchGrabController.k_MinDragDistance, WatchGrabController.k_MaxDragDistance);
             s_Instance.PlacePanel();
         }
 
@@ -601,9 +1289,16 @@ namespace CardboardXR.Hands
             EnvironmentManager.IsolationChanged += OnQuickToggleChanged;
             TorchManager.TorchChanged += OnQuickToggleChanged;
             SettingsPanelHub.ReorderModeChanged += OnQuickToggleChanged;
+            SettingsPanelHub.TrashBarActiveChanged += OnTrashBarActiveChanged;
+            SettingsPanelHub.TrashHoveredChanged += OnTrashHoveredChanged;
             SettingsPanelHub.UnreadNotificationsChanged += OnUnreadCountChanged;
-            SettingsPanelHub.MediaStateChanged += OnQuickToggleChanged;
+            SettingsPanelHub.CleanConfirmOpenChanged += OnQuickToggleChanged;
+            SettingsPanelHub.ControlCenterOpenChanged += OnQuickToggleChanged;
+            SettingsPanelHub.NotificationCenterOpenChanged += OnQuickToggleChanged;
+            SettingsPanelHub.CinemaModeChanged += OnCinemaModeChanged;
+            ScreenRecorderController.StateChanged += OnRecordingStateChanged;
             SyncQuickToggleStates();
+            SyncRecordingVisuals();
         }
 
         void OnDisable()
@@ -613,11 +1308,34 @@ namespace CardboardXR.Hands
             EnvironmentManager.IsolationChanged -= OnQuickToggleChanged;
             TorchManager.TorchChanged -= OnQuickToggleChanged;
             SettingsPanelHub.ReorderModeChanged -= OnQuickToggleChanged;
+            SettingsPanelHub.TrashBarActiveChanged -= OnTrashBarActiveChanged;
+            SettingsPanelHub.TrashHoveredChanged -= OnTrashHoveredChanged;
             SettingsPanelHub.UnreadNotificationsChanged -= OnUnreadCountChanged;
-            SettingsPanelHub.MediaStateChanged -= OnQuickToggleChanged;
+            SettingsPanelHub.CleanConfirmOpenChanged -= OnQuickToggleChanged;
+            SettingsPanelHub.ControlCenterOpenChanged -= OnQuickToggleChanged;
+            SettingsPanelHub.NotificationCenterOpenChanged -= OnQuickToggleChanged;
+            SettingsPanelHub.CinemaModeChanged -= OnCinemaModeChanged;
+            ScreenRecorderController.StateChanged -= OnRecordingStateChanged;
             ShowButton(false);
+            ClosePalmMenu();
             ShowLookDown(false);
             ShowLookUpBar(false);
+        }
+
+        void OnRecordingStateChanged(RecordingState _) => SyncRecordingVisuals();
+
+        void OnCinemaModeChanged(bool _)
+        {
+            if (m_LookUpBar != null)
+                ApplyDynamicPillVisuals(m_PillExpand, expandedHitbox: m_PillExpand > 0.25f);
+        }
+
+        void SyncRecordingVisuals()
+        {
+            m_LastRecSeconds = -1;
+            UpdateRecordingPillIndicators(Time.unscaledTime);
+            if (m_LookUpBar != null)
+                ApplyDynamicPillVisuals(m_PillExpand, expandedHitbox: m_PillExpand > 0.25f);
         }
 
         void OnQuickToggleChanged(bool _)
@@ -637,10 +1355,14 @@ namespace CardboardXR.Hands
                 m_LookUpEnvBtn.Selected = EnvironmentManager.IsIsolated || SettingsPanelHub.IsEnvironmentsOpen;
             if (m_LookUpTorchBtn != null)
                 m_LookUpTorchBtn.Selected = TorchManager.IsTorchOn;
-            if (m_LookUpMediaBtn != null)
-                m_LookUpMediaBtn.Selected = SettingsPanelHub.IsMediaPlaying;
-            if (m_ToolbarMediaBtn != null)
-                m_ToolbarMediaBtn.Selected = SettingsPanelHub.IsMediaPlaying;
+            if (m_LookUpCleanBtn != null)
+                m_LookUpCleanBtn.Selected = SettingsPanelHub.IsCleanConfirmOpen;
+            if (m_ToolbarCleanBtn != null)
+                m_ToolbarCleanBtn.Selected = SettingsPanelHub.IsCleanConfirmOpen;
+            if (m_LookUpControlCenterBtn != null)
+                m_LookUpControlCenterBtn.Selected = SettingsPanelHub.IsControlCenterOpen;
+            if (m_ToolbarControlCenterBtn != null)
+                m_ToolbarControlCenterBtn.Selected = SettingsPanelHub.IsControlCenterOpen;
             SyncUnreadBadges();
             UpdateClock(force: true);
         }
@@ -650,8 +1372,14 @@ namespace CardboardXR.Hands
             var count = SettingsPanelHub.UnreadNotificationCount;
             var hasUnread = count > 0;
             var badgeLabel = count > 9 ? "9+" : count.ToString();
+            if (m_PalmNotifBtn != null)
+                m_PalmNotifBtn.Selected = SettingsPanelHub.IsNotificationCenterOpen || hasUnread;
+            if (m_PalmNotifBadge != null)
+                m_PalmNotifBadge.SetActive(hasUnread);
+            if (m_PalmNotifBadgeText != null)
+                m_PalmNotifBadgeText.text = badgeLabel;
             if (m_LookUpNotifBtn != null)
-                m_LookUpNotifBtn.Selected = hasUnread;
+                m_LookUpNotifBtn.Selected = SettingsPanelHub.IsNotificationCenterOpen || hasUnread;
             if (m_LookUpNotifBadge != null)
                 m_LookUpNotifBadge.SetActive(hasUnread);
             if (m_LookUpNotifBadgeText != null)
@@ -660,6 +1388,10 @@ namespace CardboardXR.Hands
                 m_ToolbarNotifBadge.SetActive(hasUnread);
             if (m_ToolbarNotifBadgeText != null)
                 m_ToolbarNotifBadgeText.text = badgeLabel;
+            if (m_LookUpNotifDot != null)
+                m_LookUpNotifDot.gameObject.SetActive(hasUnread);
+            if (m_LookUpRestNotifDot != null)
+                m_LookUpRestNotifDot.gameObject.SetActive(hasUnread && !ScreenRecorderController.IsActive && m_PillExpand < 0.25f);
         }
 
         public static string FormatBatteryText(float batteryLevel01, BatteryStatus status)
@@ -703,6 +1435,7 @@ namespace CardboardXR.Hands
                 if (force || pct != m_LastBatteryPercent || charging != m_LastBatteryCharging)
                 {
                     m_LastBatteryPercent = pct;
+                    m_LastBatteryLevel = level;
                     m_LastBatteryCharging = charging;
                     var batText = FormatBatteryText(level, status);
                     var hasBat = !string.IsNullOrEmpty(batText);
@@ -713,11 +1446,22 @@ namespace CardboardXR.Hands
                         m_LookUpBatteryText.text = batText;
                         m_LookUpBatteryText.color = batColor;
                     }
+                    if (m_LookUpBatteryIcon != null)
+                    {
+                        m_LookUpBatteryIcon.text = M3Icons.Glyph(charging ? "battery_charging_full" : "battery_std");
+                        m_LookUpBatteryIcon.color = batColor;
+                    }
                     if (m_ToolbarBatteryText != null)
                     {
                         m_ToolbarBatteryText.gameObject.SetActive(hasBat);
                         m_ToolbarBatteryText.text = batText;
                         m_ToolbarBatteryText.color = batColor;
+                    }
+                    if (m_ToolbarBatteryIcon != null)
+                    {
+                        m_ToolbarBatteryIcon.gameObject.SetActive(hasBat);
+                        m_ToolbarBatteryIcon.text = M3Icons.Glyph(charging ? "battery_charging_full" : "battery_std");
+                        m_ToolbarBatteryIcon.color = batColor;
                     }
                 }
             }
@@ -729,27 +1473,39 @@ namespace CardboardXR.Hands
                 m_PalmTorchButton.Selected = TorchManager.IsTorchOn;
             if (m_PalmReorderButton != null)
                 m_PalmReorderButton.Selected = SettingsPanelHub.IsReorderMode;
+            if (m_PalmEnvBtn != null)
+                m_PalmEnvBtn.Selected = EnvironmentManager.IsIsolated || SettingsPanelHub.IsEnvironmentsOpen;
+            if (m_PalmControlCenterBtn != null)
+                m_PalmControlCenterBtn.Selected = SettingsPanelHub.IsControlCenterOpen;
         }
 
         void OnDestroy()
         {
+            SubscribeOutsideClose(false);
             if (m_LookDownButton != null)
                 Destroy(m_LookDownButton.gameObject);
             if (m_LookUpBar != null)
                 Destroy(m_LookUpBar.gameObject);
+            if (m_PalmMenu != null)
+            {
+                if (Application.isPlaying)
+                    Destroy(m_PalmMenu.gameObject);
+                else
+                    DestroyImmediate(m_PalmMenu.gameObject);
+            }
             if (s_Instance == this)
                 s_Instance = null;
         }
 
-        // Opening the palm now displays the miniature Home / App Library directly on the palm
-        // instead of a separate gear icon, so pinches click its buttons directly.
+        // Opening the palm now displays the 2x2 quick launcher (Apps, Notifiche, Controllo, Ambienti)
+        // directly on the palm, so pinches click its icons directly.
         public static bool TryConsumePinch() => false;
 
         // Opens the Home / Settings panel in floating mode (always following the user, never anchored).
         public void Open()
         {
             CaptureNormalScales();
-            m_PalmMode = false;
+            ClosePalmMenu();
             PalmModeChanged?.Invoke(false);
             ApplyScaleMode(palmMode: false);
             m_PanelYaw = HeadYaw();
@@ -759,11 +1515,24 @@ namespace CardboardXR.Hands
             m_YawSpeed = 0f;
             m_Center = m_Fusion.transform.position;
             m_CenterVelocity = Vector3.zero;
+            m_OpenedAt = Time.unscaledTime;
+            if (m_TrashBarRoot != null)
+            {
+                m_TrashBarScale = 1f;
+                m_TrashBarRoot.localScale = Vector3.one;
+                m_TrashBarRoot.gameObject.SetActive(false);
+            }
+            SettingsPanelHub.NotifyTrashHovered(false);
+            m_BottomBarExpand = 0f;
+            m_BottomBarExpandVel = 0f;
+            m_LastBottomBarHoverAt = float.NegativeInfinity;
+            ApplyBottomBarVisuals(0f);
             PlacePanel();
             var wasOpen = IsOpen;
             M3Fade.Show(m_Panel.gameObject);
             UiRenderQueue.ApplyRecursive(m_Panel, UiRenderQueue.k_PalmOverlayQueue);
             SyncQuickToggleStates();
+            SubscribeOutsideClose(true);
             if (!wasOpen)
             {
                 Debug.Log("[Settings] Opened (floating follow mode)");
@@ -775,32 +1544,64 @@ namespace CardboardXR.Hands
             m_Palm.Reset();
         }
 
-        // Opens the compact vertical smartphone Home / App Library directly between palm and fingers,
-        // dynamically matched to the real physical width and orientation of the hand.
-        void OpenOnPalm(Pose targetPose, float palmWidthMeters)
+        // Opens the compact 2x2 quick launcher (Apps, Notifiche, Controllo, Ambienti) over the user's open palm.
+        public void OpenOnPalm(Pose targetPose, float palmWidthMeters)
         {
-            CaptureNormalScales();
+            BuildPalmMenu();
             m_PalmMode = true;
             m_SmoothPalmWidth = Mathf.Clamp(palmWidthMeters, 0.055f, 0.12f);
             m_WatchGrabbed = false;
             m_Following = false;
             m_HasPalmRot = false;
             m_ButtonFilter.Reset();
-            var wasOpen = IsOpen;
-            M3Fade.Show(m_Panel.gameObject);
-            if (!wasOpen)
-            {
-                Debug.Log($"[Settings] Opened vertical smartphone App Library on open palm (palmWidth={m_SmoothPalmWidth * 100f:F1} cm)");
-                OpenChanged?.Invoke(true);
-            }
-            PalmOpened?.Invoke();
-            UiRenderQueue.ApplyRecursive(m_Panel, UiRenderQueue.k_PalmOverlayQueue);
-            // Apply palm smartphone scale & hide horizontal toolbar AFTER AppLibrary switches to portrait 2x3.
-            ApplyScaleMode(palmMode: true);
-            PlaceOnPalm(targetPose, m_SmoothPalmWidth);
+
+            PlacePalmMenu(targetPose, m_SmoothPalmWidth);
+            SyncQuickToggleStates();
+            M3Fade.Show(m_PalmMenu.gameObject);
+            UiRenderQueue.ApplyRecursive(m_PalmMenu, UiRenderQueue.k_PalmOverlayQueue);
             ShowButton(false);
             ShowLookDown(false);
             ShowLookUpBar(false);
+            Debug.Log($"[Settings] Opened 2x2 palm quick menu (palmWidth={m_SmoothPalmWidth * 100f:F1} cm)");
+        }
+
+        public void ClosePalmMenu()
+        {
+            m_PalmMode = false;
+            m_HasPalmRot = false;
+            m_Palm.Reset();
+            if (m_PalmMenu != null)
+            {
+                if (Application.isPlaying)
+                    M3Fade.Hide(m_PalmMenu.gameObject);
+                else
+                    m_PalmMenu.gameObject.SetActive(false);
+            }
+        }
+
+        void PlacePalmMenu(Pose targetPose, float palmWidthMeters)
+        {
+            if (m_PalmMenu == null)
+                return;
+            var dt = Mathf.Max(0f, Time.unscaledDeltaTime);
+            var clampedWidth = Mathf.Clamp(palmWidthMeters, 0.055f, 0.12f);
+            m_SmoothPalmWidth = dt > 0f
+                ? Mathf.Lerp(m_SmoothPalmWidth, clampedWidth, 1f - Mathf.Exp(-dt * 8f))
+                : clampedWidth;
+
+            var targetWorldWidth = Mathf.Clamp(m_SmoothPalmWidth * k_PalmWidthScale, k_MinPalmMenuWidth, k_MaxPalmMenuWidth);
+            var unit = targetWorldWidth / k_PalmMenuWidth;
+            m_PalmMenu.localScale = Vector3.one * unit;
+            M3Fade.SyncBaseScale(m_PalmMenu.gameObject);
+
+            var menuCenter = dt > 0f
+                ? m_ButtonFilter.Filter(targetPose.position, Time.unscaledTimeAsDouble)
+                : targetPose.position;
+            m_PalmRot = (dt > 0f && m_HasPalmRot)
+                ? Quaternion.Slerp(m_PalmRot, targetPose.rotation, 1f - Mathf.Exp(-dt * 14f))
+                : targetPose.rotation;
+            m_HasPalmRot = true;
+            m_PalmMenu.SetPositionAndRotation(menuCenter, m_PalmRot);
         }
 
         // Transfers the vertical smartphone App Library off the palm into a full horizontal floating
@@ -844,13 +1645,16 @@ namespace CardboardXR.Hands
             }
             // Hide the wide horizontal settings bar while on the palm so only the sleek vertical
             // smartphone App Library + centered "Fluttuante" pill hover above the hand.
+            var showTrash = !palmMode && SettingsPanelHub.IsTrashBarActive;
+            if (m_TrashBarRoot != null)
+                m_TrashBarRoot.gameObject.SetActive(showTrash);
             if (m_PanelBackground != null)
-                m_PanelBackground.enabled = !palmMode;
-            SetToolbarHiddenForPalm(palmMode);
+                m_PanelBackground.enabled = !palmMode && !showTrash;
+            SetToolbarHiddenForPalm(palmMode || showTrash);
             if (m_Toolbar != null)
             {
-                m_Toolbar.enabled = !palmMode;
-                if (!palmMode)
+                m_Toolbar.enabled = !palmMode && !showTrash;
+                if (!palmMode && !showTrash)
                     m_Toolbar.Layout();
             }
             if (m_DetachButton != null)
@@ -862,7 +1666,16 @@ namespace CardboardXR.Hands
             if (palmMode)
                 SyncPalmQuickToggles();
             if (m_CloseButton != null)
-                m_CloseButton.SetActive(!palmMode);
+                m_CloseButton.SetActive(false);
+            if (showTrash && m_Panel != null)
+            {
+                m_Panel.sizeDelta = new Vector2(232f, 68f);
+                ApplyTrashHoverVisuals(SettingsPanelHub.IsTrashHovered, immediate: true);
+            }
+            else if (!palmMode)
+            {
+                ApplyBottomBarVisuals(m_BottomBarExpand);
+            }
         }
 
         void SetToolbarHiddenForPalm(bool hide)
@@ -906,6 +1719,7 @@ namespace CardboardXR.Hands
         {
             if (!IsOpen)
                 return;
+            SubscribeOutsideClose(false);
             var wasPalm = m_PalmMode;
             m_PalmMode = false;
             m_HasPalmRot = false;
@@ -924,7 +1738,17 @@ namespace CardboardXR.Hands
             if (m_PalmReorderButton != null)
                 m_PalmReorderButton.gameObject.SetActive(false);
             if (m_CloseButton != null)
-                m_CloseButton.SetActive(true);
+                m_CloseButton.SetActive(false);
+            if (m_TrashBarRoot != null)
+            {
+                m_TrashBarScale = 1f;
+                m_TrashBarRoot.localScale = Vector3.one;
+                m_TrashBarRoot.gameObject.SetActive(false);
+            }
+            SettingsPanelHub.NotifyTrashHovered(false);
+            m_BottomBarExpand = 0f;
+            m_BottomBarExpandVel = 0f;
+            ApplyBottomBarVisuals(0f);
             M3Fade.Hide(m_Panel.gameObject);
             if (!wasPalm)
                 m_Palm.Reset();
@@ -1009,9 +1833,55 @@ namespace CardboardXR.Hands
             above.SetPositionAndRotation(abovePos, M3Theme.FacingRotation(abovePos, center, 10f));
         }
 
-        // Computes a natural handheld smartphone pose nestled between palm and proximal fingers in 3D,
-        // tilting and rotating faithfully with the user's hand. Pure, for testing.
-        public static Pose ComputePalmPhonePose3D(IReadOnlyList<Vector3> joints, bool rightHand, Vector3 eyes)
+        // Computes a user-facing rotation anchored upright in eye/head space so the palm panel's
+        // bottom (-Y) always points toward the user regardless of how the hand is twisted or rolled.
+        public static Quaternion ComputePalmFacingRotation(Vector3 palmPos, Vector3 eyes, Quaternion? headRot = null)
+        {
+            var fromEyes = palmPos - eyes;
+            var viewForward = fromEyes.sqrMagnitude > 1e-6f
+                ? fromEyes.normalized
+                : (headRot.HasValue ? headRot.Value * Vector3.forward : Vector3.forward);
+
+            var worldUpProj = Vector3.ProjectOnPlane(Vector3.up, viewForward);
+            var headUpProj = Vector3.ProjectOnPlane(headRot.HasValue ? headRot.Value * Vector3.up : Vector3.forward, viewForward);
+
+            Vector3 up;
+            var verticalness = Mathf.Abs(viewForward.y);
+            if (headRot.HasValue && headUpProj.sqrMagnitude > 1e-5f && verticalness > 0.75f)
+            {
+                var headUpNorm = headUpProj.normalized;
+                if (worldUpProj.sqrMagnitude > 1e-5f)
+                {
+                    var worldUpNorm = worldUpProj.normalized;
+                    var blend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.75f, 0.90f, verticalness));
+                    up = Vector3.Dot(worldUpNorm, headUpNorm) >= 0f
+                        ? Vector3.Slerp(worldUpNorm, headUpNorm, blend).normalized
+                        : headUpNorm;
+                }
+                else
+                {
+                    up = headUpNorm;
+                }
+            }
+            else if (worldUpProj.sqrMagnitude > 1e-5f)
+            {
+                up = worldUpProj.normalized;
+            }
+            else if (headUpProj.sqrMagnitude > 1e-5f)
+            {
+                up = headUpProj.normalized;
+            }
+            else
+            {
+                up = Vector3.up;
+            }
+
+            return Quaternion.LookRotation(viewForward, up);
+        }
+
+        // Computes a handheld panel pose anchored over the palm in 3D, always facing the eyes with
+        // its bottom edge oriented toward the user even when the hand turns. Pure, for testing.
+        public static Pose ComputePalmPhonePose3D(IReadOnlyList<Vector3> joints, bool rightHand, Vector3 eyes, Quaternion? headRot = null)
         {
             if (joints == null || joints.Count < HandGeometry.JointCount)
                 return new Pose(eyes + Vector3.forward * 0.4f, Quaternion.identity);
@@ -1028,36 +1898,14 @@ namespace CardboardXR.Hands
             var fingerBase = (indexPip + middlePip + ringPip) / 3f;
             var surfacePoint = Vector3.Lerp(palmMid, fingerBase, 0.45f);
 
-            var handUp = middlePip - wrist;
-            if (handUp.sqrMagnitude < 1e-6f)
-                handUp = middleMcp - wrist;
-            if (handUp.sqrMagnitude < 1e-6f)
-                handUp = Vector3.up;
-            handUp.Normalize();
-
             var toEyes = (eyes - surfacePoint).sqrMagnitude > 1e-6f ? (eyes - surfacePoint).normalized : -Vector3.forward;
-            var across = indexMcp - pinkyMcp;
-            var palmNormal = across.sqrMagnitude > 1e-6f ? Vector3.Cross(handUp, across) : toEyes;
-            if (palmNormal.sqrMagnitude < 1e-6f)
-                palmNormal = toEyes;
-            palmNormal.Normalize();
-            if (Vector3.Dot(palmNormal, toEyes) < 0f)
-                palmNormal = -palmNormal;
+            var pos = surfacePoint + toEyes * k_PalmHoverForward;
 
-            var pos = surfacePoint + palmNormal * k_PalmHoverForward;
-            var viewForward = (pos - eyes).sqrMagnitude > 1e-6f ? (pos - eyes).normalized : Vector3.forward;
-            var lookDir = Vector3.Slerp(viewForward, -palmNormal, 0.55f).normalized;
-            var upProj = Vector3.ProjectOnPlane(handUp, lookDir);
-            if (upProj.sqrMagnitude < 1e-6f)
-                upProj = Vector3.up;
-            else
-                upProj.Normalize();
-
-            return new Pose(pos, Quaternion.LookRotation(lookDir, upProj));
+            return new Pose(pos, ComputePalmFacingRotation(pos, eyes, headRot));
         }
 
-        // Computes the handheld smartphone pose between palm and fingers from 2D image landmarks (3DoF / Ultrawide),
-        // rotating cleanly as the user twists or rotates their hand. Pure, for testing.
+        // Computes the palm panel pose from 2D image landmarks (3DoF / Ultrawide), anchored to the
+        // user's perspective so its bottom edge always faces the user when the hand turns. Pure, for testing.
         public static Pose ComputePalmPhonePose2D(IReadOnlyList<Vector2> landmarks, Vector2 imageSize,
             float horizontalFovDeg, float verticalFovDeg, float estimatedDistanceMeters,
             Vector3 headPos, Quaternion headRot, bool flipImage)
@@ -1087,24 +1935,8 @@ namespace CardboardXR.Hands
                 ? (headPos - surfacePoint).normalized
                 : -(headRot * Vector3.forward);
             var pos = surfacePoint + toEyes * k_PalmHoverForward;
-            var viewForward = -toEyes;
 
-            var dirPx = middlePip - wrist;
-            if (dirPx.sqrMagnitude < 1f)
-                dirPx = middleMcp - wrist;
-            var localUp2D = flipImage
-                ? new Vector3(-dirPx.x, dirPx.y, 0f)
-                : new Vector3(dirPx.x, -dirPx.y, 0f);
-            var worldUp = localUp2D.sqrMagnitude > 1e-5f
-                ? headRot * localUp2D.normalized
-                : headRot * Vector3.up;
-            var upProj = Vector3.ProjectOnPlane(worldUp, viewForward);
-            if (upProj.sqrMagnitude < 1e-6f)
-                upProj = Vector3.up;
-            else
-                upProj.Normalize();
-
-            return new Pose(pos, Quaternion.LookRotation(viewForward, upProj));
+            return new Pose(pos, ComputePalmFacingRotation(pos, headPos, headRot));
         }
 
         static Vector2 jointsOrFallback2D(IReadOnlyList<Vector2> lm, int idx) =>
@@ -1143,6 +1975,25 @@ namespace CardboardXR.Hands
             if (!IsOpen || m_PalmMode || m_WatchGrabbed || m_Fusion == null)
                 return;
             var dt = Time.unscaledDeltaTime;
+            if (m_CachedGaze == null)
+                m_CachedGaze = m_Fusion.GetComponentInChildren<GazePointer>();
+            var bottomHovered = IsGazeOnBottomBar(m_CachedGaze != null ? m_CachedGaze.Target : null);
+            var now = Time.unscaledTime;
+            if (bottomHovered)
+                m_LastBottomBarHoverAt = now;
+            if (IsTrashBarShown && m_TrashBarRoot != null)
+            {
+                var targetTrashScale = SettingsPanelHub.IsTrashHovered ? 1.14f : 1f;
+                m_TrashBarScale = Mathf.Lerp(m_TrashBarScale, targetTrashScale, 1f - Mathf.Exp(-dt * 16f));
+                m_TrashBarRoot.localScale = Vector3.one * m_TrashBarScale;
+            }
+            else
+            {
+                var wantExpanded = bottomHovered || (now - m_LastBottomBarHoverAt <= k_PillCollapseGraceSeconds);
+                StepDynamicPillSpring(ref m_BottomBarExpand, ref m_BottomBarExpandVel, wantExpanded ? 1f : 0f, dt);
+                ApplyBottomBarVisuals(m_BottomBarExpand);
+            }
+
             m_Center = Vector3.SmoothDamp(m_Center, m_Fusion.transform.position, ref m_CenterVelocity, k_PositionSmoothTime,
                 Mathf.Infinity, dt);
             m_PanelYaw = FollowYaw(m_PanelYaw, HeadYaw(), DeadZone(), ref m_Following, ref m_YawSpeed, dt);
@@ -1158,6 +2009,8 @@ namespace CardboardXR.Hands
             {
                 if (IsOpen)
                     Close();
+                if (m_PalmMode)
+                    ClosePalmMenu();
                 if (m_ButtonShown)
                     ShowButton(false);
                 if (m_LookDownShown)
@@ -1167,16 +2020,25 @@ namespace CardboardXR.Hands
                 return;
             }
             UpdateClock();
+            var modalOpen = SettingsPanelHub.IsControlCenterOpen ||
+                            SettingsPanelHub.IsNotificationCenterOpen ||
+                            SettingsPanelHub.IsCleanConfirmOpen ||
+                            SettingsPanelHub.IsCoolingConfirmOpen;
+            if (m_PalmMode && (IsOpen || modalOpen || SettingsPanelHub.IsCameraPausedForExternalApp))
+                ClosePalmMenu();
+
             var sixDof = m_Fusion.CurrentMode == HeadPoseFusion.Mode.SixDof;
             var seen = false;
             var facing = 0f;
             var palmPose = new Pose(Vector3.zero, Quaternion.identity);
             var palmWidth = k_DefaultPalmWidth;
-            if (sixDof && m_Tracker.isActiveAndEnabled && m_Tracker.IsTracking)
+            if (!SettingsPanelHub.IsCameraPausedForExternalApp)
+            {
+                if (sixDof && m_Tracker != null && m_Tracker.isActiveAndEnabled && m_Tracker.IsTracking)
             {
                 seen = TryFacing(m_Tracker.ImageLandmarks, m_Tracker.HandednessScore, out facing);
                 var joints = m_Tracker.Joints;
-                palmPose = ComputePalmPhonePose3D(joints, m_Tracker.HandednessScore >= 0.5f, m_Fusion.transform.position);
+                palmPose = ComputePalmPhonePose3D(joints, m_Tracker.HandednessScore >= 0.5f, m_Fusion.transform.position, m_Fusion.transform.rotation);
                 var span = Vector3.Distance(joints[PalmGesture.k_IndexKnuckle], joints[PalmGesture.k_PinkyKnuckle]);
                 if (span > 0.03f && span < 0.16f)
                     palmWidth = span;
@@ -1208,22 +2070,22 @@ namespace CardboardXR.Hands
                         palmWidth = estWidth;
                 }
             }
+            }
 
-            // Detect palm opening/closing whenever closed OR currently docked on the palm.
-            // While detached as a full floating window (!m_PalmMode && IsOpen), ignore palm until closed.
-            var watchPalm = !IsOpen || m_PalmMode;
+            // Detect palm opening/closing whenever floating Apps/Settings and focus modals are closed.
+            var watchPalm = (!IsOpen && !modalOpen) || m_PalmMode;
             if (m_Palm.Update(seen && watchPalm, facing, Time.unscaledDeltaTime))
             {
                 Debug.Log($"[Settings] Palm {(m_Palm.IsFacing ? "toward" : "away from")} the user " +
                           $"(facing {facing:F2}, {(sixDof ? "hand tracking" : "pinch sensor")})");
-                if (m_Palm.IsFacing && !IsOpen)
+                if (m_Palm.IsFacing && !IsOpen && !modalOpen && !m_PalmMode)
                     OpenOnPalm(palmPose, palmWidth);
-                else if (!m_Palm.IsFacing && m_PalmMode && IsOpen)
-                    Close();
+                else if (!m_Palm.IsFacing && m_PalmMode)
+                    ClosePalmMenu();
             }
 
-            if (m_PalmMode && IsOpen && seen)
-                PlaceOnPalm(palmPose, palmWidth);
+            if (m_PalmMode && seen)
+                PlacePalmMenu(palmPose, palmWidth);
 
             UpdateLookDownButton();
             UpdateLookUpBar();
@@ -1233,41 +2095,359 @@ namespace CardboardXR.Hands
         {
             if (m_LookUpBar == null || m_Fusion == null)
                 return;
-            if (IsOpen)
+
+            // Hide only during full-screen SBS phone view or while the full floating Settings/Apps panel is open.
+            if (SuppressForFullscreen || IsOpen)
             {
                 if (m_LookUpShown)
                     ShowLookUpBar(false);
                 return;
             }
+
             var head = m_Fusion.transform;
-            var pitchUp = Mathf.Asin(Mathf.Clamp(head.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
-            var wantShow = ShouldShowLookUpBar(m_LookUpShown, pitchUp);
-            if (!m_LookUpShown && wantShow)
+            var now = Time.unscaledTime;
+            var dt = Time.unscaledDeltaTime;
+            var modalOpen = SettingsPanelHub.IsControlCenterOpen || SettingsPanelHub.IsNotificationCenterOpen;
+
+            var targetLayer = modalOpen ? StereoRig.FocusOverlayLayer : 0;
+            if (m_LookUpLayer != targetLayer)
             {
-                m_LookUpYaw = PreferredLookUpYawProvider?.Invoke() ?? HeadYaw();
+                m_LookUpLayer = targetLayer;
+                SetLayerRecursive(m_LookUpBar, targetLayer);
+            }
+
+            if (!m_LookUpShown)
+            {
+                m_LookUpYaw = SettingsPanelHub.HasFocusOverlayYaw && modalOpen
+                    ? SettingsPanelHub.FocusOverlayYaw
+                    : (PreferredLookUpYawProvider?.Invoke() ?? HeadYaw());
+                m_LookUpFollowing = false;
+                m_LookUpYawSpeed = 0f;
+                m_PillExpand = modalOpen ? 1f : 0f;
+                m_PillExpandVel = 0f;
+                m_TargetLookUpPitchDeg = modalOpen ? k_LookUpBarPitchDeg : ComputeLookUpAvoidancePitchForActiveWindows(head.position, m_LookUpYaw);
+                m_CurrentLookUpPitchDeg = m_TargetLookUpPitchDeg;
                 RefreshLookUpLayout();
+                ApplyDynamicPillVisuals(m_PillExpand, expandedHitbox: modalOpen);
                 PlaceLookUpBar(head.position);
                 ShowLookUpBar(true);
+                return;
             }
-            else if (m_LookUpShown)
+
+            if (m_CachedGaze == null)
+                m_CachedGaze = m_Fusion.GetComponentInChildren<GazePointer>();
+            var hovered = m_CachedGaze != null && m_CachedGaze.Target != null && IsLookUpTarget(m_CachedGaze.Target);
+            if (hovered)
+                m_LastPillHoverAt = now;
+
+            var wantExpanded = hovered || (now - m_LastPillHoverAt <= k_PillCollapseGraceSeconds) || modalOpen;
+            StepDynamicPillSpring(ref m_PillExpand, ref m_PillExpandVel, wantExpanded ? 1f : 0f, dt);
+            ApplyDynamicPillVisuals(m_PillExpand, expandedHitbox: wantExpanded || m_PillExpand > 0.25f);
+            UpdateRecordingPillIndicators(now);
+            UpdateLowBatteryAlert(now);
+            UpdateLuminousNotifDotPulse(now);
+
+            if (modalOpen)
+                m_TargetLookUpPitchDeg = k_LookUpBarPitchDeg;
+            else if (!hovered)
+                m_TargetLookUpPitchDeg = ComputeLookUpAvoidancePitchForActiveWindows(head.position, m_LookUpYaw);
+            m_CurrentLookUpPitchDeg = dt > 0f
+                ? Mathf.Lerp(m_CurrentLookUpPitchDeg, m_TargetLookUpPitchDeg, 1f - Mathf.Exp(-dt * 8f))
+                : m_TargetLookUpPitchDeg;
+
+            if (modalOpen && SettingsPanelHub.HasFocusOverlayYaw)
             {
-                if (!wantShow)
-                    ShowLookUpBar(false);
-                else
-                    PlaceLookUpBar(head.position);
+                m_LookUpYaw = Mathf.LerpAngle(m_LookUpYaw, SettingsPanelHub.FocusOverlayYaw, 1f - Mathf.Exp(-dt * 10f));
+                m_LookUpFollowing = false;
+                m_LookUpYawSpeed = 0f;
             }
+            else if (!wantExpanded && m_PillExpand <= 0.15f)
+            {
+                var preferredYaw = PreferredLookUpYawProvider?.Invoke();
+                if (preferredYaw.HasValue)
+                {
+                    m_LookUpYaw = Mathf.LerpAngle(m_LookUpYaw, preferredYaw.Value, 1f - Mathf.Exp(-dt * 12f));
+                    m_LookUpFollowing = false;
+                    m_LookUpYawSpeed = 0f;
+                }
+                else
+                {
+                    m_LookUpYaw = FollowYaw(m_LookUpYaw, HeadYaw(), k_PillRestFollowDeadzoneDeg,
+                        ref m_LookUpFollowing, ref m_LookUpYawSpeed, dt);
+                }
+            }
+
+            PlaceLookUpBar(head.position);
+        }
+
+        public void ApplyLowBatteryPulseForTesting(float level01, bool charging, float unscaledTime)
+        {
+            m_LastBatteryLevel = level01;
+            m_LastBatteryCharging = charging;
+            UpdateLowBatteryAlert(unscaledTime);
+        }
+
+        public void RefreshLookUpVisualsForTesting(float expand01)
+        {
+            m_PillExpand = expand01;
+            ApplyDynamicPillVisuals(expand01, expandedHitbox: expand01 > 0.25f);
+            UpdateRecordingPillIndicators(Time.unscaledTime);
+        }
+
+        void UpdateRecordingPillIndicators(float now)
+        {
+            var recActive = ScreenRecorderController.IsActive;
+            if (m_LookUpRecGroup != null && m_LookUpRecGroup.gameObject.activeSelf != recActive)
+                m_LookUpRecGroup.gameObject.SetActive(recActive);
+
+            if (!recActive)
+                return;
+
+            var paused = ScreenRecorderController.IsPaused;
+            if (m_LookUpRecTimeText != null)
+            {
+                var wholeSec = Mathf.FloorToInt(Mathf.Max(0f, ScreenRecorderController.ElapsedSeconds));
+                if (wholeSec != m_LastRecSeconds)
+                {
+                    m_LastRecSeconds = wholeSec;
+                    m_LookUpRecTimeText.text = ScreenRecorderController.FormatElapsed(ScreenRecorderController.ElapsedSeconds);
+                }
+            }
+            if (m_LookUpRecDot != null)
+            {
+                var alpha = ComputeRecordingDotAlpha(paused, now);
+                m_LookUpRecDot.color = paused
+                    ? new Color(1f, 0.72f, 0.22f, alpha)
+                    : new Color(1f, 0.20f, 0.20f, alpha);
+            }
+            if (m_LookUpRecPauseBtn != null)
+                m_LookUpRecPauseBtn.Icon = paused ? "play_arrow" : "pause";
+        }
+
+        void UpdateLuminousNotifDotPulse(float now)
+        {
+            var hasUnread = SettingsPanelHub.UnreadNotificationCount > 0;
+            var pulse = 0.5f + 0.5f * Mathf.Sin(now * 3.8f);
+            if (m_LookUpNotifDot != null)
+            {
+                if (m_LookUpNotifDot.gameObject.activeSelf != hasUnread)
+                    m_LookUpNotifDot.gameObject.SetActive(hasUnread);
+                if (hasUnread)
+                {
+                    m_LookUpNotifDot.localScale = Vector3.one * Mathf.Lerp(0.92f, 1.18f, pulse);
+                    if (m_LookUpNotifDotGlow != null)
+                        m_LookUpNotifDotGlow.color = new Color(0.28f, 0.84f, 1f, Mathf.Lerp(0.28f, 0.65f, pulse));
+                }
+            }
+            if (m_LookUpRestNotifDot != null)
+            {
+                var showRestDot = hasUnread && !ScreenRecorderController.IsActive && m_PillExpand < 0.25f;
+                if (m_LookUpRestNotifDot.gameObject.activeSelf != showRestDot)
+                    m_LookUpRestNotifDot.gameObject.SetActive(showRestDot);
+                if (showRestDot)
+                {
+                    m_LookUpRestNotifDot.localScale = Vector3.one * Mathf.Lerp(0.92f, 1.20f, pulse);
+                    if (m_LookUpRestNotifDotGlow != null)
+                        m_LookUpRestNotifDotGlow.color = new Color(0.28f, 0.84f, 1f, Mathf.Lerp(0.30f, 0.68f, pulse));
+                }
+            }
+        }
+
+        void UpdateLowBatteryAlert(float now)
+        {
+            var isCritical = m_LastBatteryLevel >= 0f && m_LastBatteryLevel < k_LowBatteryThreshold && !m_LastBatteryCharging;
+            var pulse = ComputeLowBatteryPulse(m_LastBatteryLevel, m_LastBatteryCharging, now);
+            if (isCritical)
+            {
+                var tint = Color.Lerp(new Color(0.84f, 0.22f, 0.22f, 0.62f), new Color(1f, 0.14f, 0.14f, 1f), pulse);
+                if (m_LookUpBatteryIcon != null)
+                    m_LookUpBatteryIcon.color = tint;
+                if (m_LookUpBatteryText != null)
+                    m_LookUpBatteryText.color = tint;
+                if (m_ToolbarBatteryIcon != null)
+                    m_ToolbarBatteryIcon.color = tint;
+                if (m_ToolbarBatteryText != null)
+                    m_ToolbarBatteryText.color = tint;
+                if (m_LookUpBatteryGroup != null)
+                    m_LookUpBatteryGroup.localScale = Vector3.one * Mathf.Lerp(1f, 1.16f, pulse);
+                if (m_LookUpCanvasGroup != null && m_PillExpand < 0.2f && pulse > 0.01f)
+                {
+                    var restAlpha = SettingsPanelHub.IsCinemaMode ? k_PillCinemaRestOpacity : k_PillRestOpacity;
+                    m_LookUpCanvasGroup.alpha = Mathf.Max(m_LookUpCanvasGroup.alpha, Mathf.Lerp(restAlpha, k_PillExpandedOpacity, pulse));
+                }
+            }
+            else if (m_LookUpBatteryGroup != null && m_LookUpBatteryGroup.localScale != Vector3.one)
+            {
+                m_LookUpBatteryGroup.localScale = Vector3.one;
+            }
+        }
+
+        void ApplyDynamicPillVisuals(float expand01, bool expandedHitbox)
+        {
+            if (m_LookUpBar == null)
+                return;
+            var clamped = Mathf.Clamp01(expand01);
+            var recActive = ScreenRecorderController.IsActive;
+            var restW = ComputePillRestWidth(recActive);
+            var curW = Mathf.Max(restW, Mathf.LerpUnclamped(restW, m_LookUpExpandedWidth, expand01));
+            var curH = Mathf.Clamp(Mathf.LerpUnclamped(k_PillRestHeight, k_PillExpandedHeight, expand01), 46f, 82f);
+            m_LookUpBar.sizeDelta = new Vector2(curW, curH);
+
+            if (m_LookUpCanvasGroup != null)
+                m_LookUpCanvasGroup.alpha = ComputeDynamicPillOpacity(clamped, SettingsPanelHub.IsCinemaMode);
+
+            if (m_LookUpGlassEffect != null)
+            {
+                m_LookUpGlassEffect.RimStrength = Mathf.Lerp(0.48f, 1.55f, clamped);
+                m_LookUpGlassEffect.SheenStrength = Mathf.Lerp(0.45f, 1.15f, clamped);
+            }
+
+            if (m_LookUpClockGroup != null)
+                m_LookUpClockGroup.anchoredPosition = new Vector2(-curW * 0.5f + 46f, 0f);
+            if (m_LookUpBatteryGroup != null)
+                m_LookUpBatteryGroup.anchoredPosition = new Vector2(curW * 0.5f - 50f, 0f);
+
+            if (m_LookUpRecGroup != null)
+            {
+                if (m_LookUpRecGroup.gameObject.activeSelf != recActive)
+                    m_LookUpRecGroup.gameObject.SetActive(recActive);
+                if (m_LookUpRecCanvasGroup != null)
+                    m_LookUpRecCanvasGroup.alpha = recActive ? Mathf.Clamp01(1f - expand01 * 2.8f) : 0f;
+            }
+
+            var iconT = Mathf.Clamp01((expand01 - 0.14f) / 0.86f);
+            if (m_LookUpIconsGroup != null)
+                m_LookUpIconsGroup.localScale = Vector3.one * Mathf.Lerp(0.45f, 1f, iconT);
+            if (m_LookUpIconsCanvasGroup != null)
+            {
+                m_LookUpIconsCanvasGroup.alpha = iconT;
+                var interactive = clamped > 0.35f;
+                m_LookUpIconsCanvasGroup.interactable = interactive;
+                m_LookUpIconsCanvasGroup.blocksRaycasts = interactive;
+            }
+
+            if (m_LookUpRecControlsPill != null)
+            {
+                var showControlsPill = recActive && iconT > 0.02f;
+                if (m_LookUpRecControlsPill.gameObject.activeSelf != showControlsPill)
+                    m_LookUpRecControlsPill.gameObject.SetActive(showControlsPill);
+                if (m_LookUpRecControlsGroup != null)
+                {
+                    m_LookUpRecControlsGroup.alpha = showControlsPill ? iconT : 0f;
+                    var interactive = showControlsPill && clamped > 0.35f;
+                    m_LookUpRecControlsGroup.interactable = interactive;
+                    m_LookUpRecControlsGroup.blocksRaycasts = interactive;
+                }
+                m_LookUpRecControlsPill.localScale = Vector3.one * Mathf.Lerp(0.75f, 1f, iconT);
+            }
+
+            if (m_LookUpHitbox != null)
+            {
+                ComputeDynamicPillHitbox(new Vector2(curW, curH), expandedHitbox, out var hitSize, out var hitOffset, recActive);
+                m_LookUpHitbox.sizeDelta = hitSize;
+                m_LookUpHitbox.anchoredPosition = hitOffset;
+            }
+        }
+
+        static void SetLayerRecursive(Transform root, int layer)
+        {
+            if (root == null)
+                return;
+            root.gameObject.layer = layer;
+            for (var i = 0; i < root.childCount; i++)
+                SetLayerRecursive(root.GetChild(i), layer);
         }
 
         void ShowLookUpBar(bool show)
         {
             m_LookUpShown = show;
             if (m_LookUpBar != null)
-                M3Fade.SetShown(m_LookUpBar.gameObject, show);
+                m_LookUpBar.gameObject.SetActive(show);
+        }
+
+        float ComputeLookUpAvoidancePitchForActiveWindows(Vector3 eyes, float barYawDeg)
+        {
+            s_AvoidancePanels.Clear();
+            var handles = FloatingWindowHandle.All;
+            for (var i = 0; i < handles.Count; i++)
+            {
+                var h = handles[i];
+                if (h == null || h.IsSettingsPanel)
+                    continue;
+                var panel = h.Panel;
+                if (panel == null || !panel.gameObject.activeInHierarchy || SpatialWindowAnchor.IsStowed(panel))
+                    continue;
+                s_AvoidancePanels.Add(panel);
+            }
+            var unit = m_LookUpBar != null ? Mathf.Max(1e-5f, m_LookUpBar.lossyScale.x) : M3Theme.DpToMeters(1f, k_LookUpBarDistance);
+            var size = m_LookUpBar != null ? m_LookUpBar.sizeDelta : new Vector2(k_PillRestWidth, k_PillRestHeight);
+            var halfW = Mathf.Atan2(size.x * 0.5f * unit, k_LookUpBarDistance) * Mathf.Rad2Deg;
+            var halfH = Mathf.Atan2(size.y * 0.5f * unit, k_LookUpBarDistance) * Mathf.Rad2Deg;
+            return ComputeLookUpAvoidancePitch(eyes, barYawDeg, k_LookUpBarPitchDeg, k_LookUpBarMaxPitchDeg,
+                halfW, halfH, s_AvoidancePanels);
+        }
+
+        public static float ComputeLookUpAvoidancePitch(Vector3 eyes, float barYawDeg, float basePitchDeg,
+            float maxPitchDeg, float barHalfWidthDeg, float barHalfHeightDeg, IReadOnlyList<RectTransform> activePanels)
+        {
+            var required = basePitchDeg;
+            if (activePanels == null || activePanels.Count == 0)
+                return Mathf.Clamp(required, basePitchDeg, maxPitchDeg);
+
+            for (var i = 0; i < activePanels.Count; i++)
+            {
+                var panel = activePanels[i];
+                if (panel == null || !panel.gameObject.activeInHierarchy)
+                    continue;
+                var r = panel.rect;
+                var topLocalY = r.yMax;
+                if (panel.Find("Top Ornament") is RectTransform orn && orn.gameObject.activeSelf)
+                    topLocalY = Mathf.Max(topLocalY, orn.anchoredPosition.y + orn.rect.height * 0.5f);
+
+                var wpTL = panel.TransformPoint(new Vector3(r.xMin, topLocalY, 0f));
+                var wpTC = panel.TransformPoint(new Vector3(0f, topLocalY, 0f));
+                var wpTR = panel.TransformPoint(new Vector3(r.xMax, topLocalY, 0f));
+                var wpBC = panel.TransformPoint(new Vector3(0f, r.yMin, 0f));
+
+                var yawL = YawOffsetFrom(barYawDeg, wpTL - eyes);
+                var yawC = YawOffsetFrom(barYawDeg, wpTC - eyes);
+                var yawR = YawOffsetFrom(barYawDeg, wpTR - eyes);
+                var minYaw = Mathf.Min(yawL, Mathf.Min(yawC, yawR));
+                var maxYaw = Mathf.Max(yawL, Mathf.Max(yawC, yawR));
+                if (maxYaw < -barHalfWidthDeg || minYaw > barHalfWidthDeg)
+                    continue;
+
+                var topPitch = Mathf.Max(ElevationPitchDeg(wpTL - eyes),
+                    Mathf.Max(ElevationPitchDeg(wpTC - eyes), ElevationPitchDeg(wpTR - eyes)));
+                var botPitch = ElevationPitchDeg(wpBC - eyes);
+                if (botPitch > required + barHalfHeightDeg + k_LookUpBarClearanceDeg)
+                    continue;
+
+                var clearTop = topPitch + barHalfHeightDeg + k_LookUpBarClearanceDeg;
+                if (clearTop > required && topPitch >= (required - barHalfHeightDeg - k_LookUpBarClearanceDeg))
+                    required = Mathf.Max(required, clearTop);
+            }
+            return Mathf.Clamp(required, basePitchDeg, maxPitchDeg);
+        }
+
+        static float YawOffsetFrom(float refYawDeg, Vector3 delta)
+        {
+            var flat = new Vector2(delta.x, delta.z);
+            if (flat.sqrMagnitude < 1e-6f)
+                return 0f;
+            var yaw = Mathf.Atan2(flat.x, flat.y) * Mathf.Rad2Deg;
+            return Mathf.DeltaAngle(refYawDeg, yaw);
+        }
+
+        static float ElevationPitchDeg(Vector3 delta)
+        {
+            var len = delta.magnitude;
+            return len > 1e-5f ? Mathf.Asin(Mathf.Clamp(delta.y / len, -1f, 1f)) * Mathf.Rad2Deg : 0f;
         }
 
         void PlaceLookUpBar(Vector3 eyes)
         {
-            var direction = Quaternion.Euler(-k_LookUpBarPitchDeg, m_LookUpYaw, 0f) * Vector3.forward;
+            var direction = Quaternion.Euler(-m_CurrentLookUpPitchDeg, m_LookUpYaw, 0f) * Vector3.forward;
             var pos = eyes + direction * k_LookUpBarDistance;
             m_LookUpBar.SetPositionAndRotation(pos, Quaternion.LookRotation(pos - eyes, Vector3.up));
         }
@@ -1276,7 +2456,7 @@ namespace CardboardXR.Hands
         {
             if (m_LookDownButton == null || m_Fusion == null)
                 return;
-            if (IsOpen)
+            if (IsOpen || SettingsPanelHub.IsNotificationCenterOpen)
             {
                 if (m_LookDownShown)
                     ShowLookDown(false);

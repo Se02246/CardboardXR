@@ -12,6 +12,8 @@ namespace CardboardXR.Stereo
         static readonly List<VirtualEnvironment> s_All = new();
         static bool s_Hidden;
 
+        public static bool IsHidden => s_Hidden;
+
         // Awake and OnDestroy rather than OnEnable and OnDisable, since hiding deactivates it.
         void Awake()
         {

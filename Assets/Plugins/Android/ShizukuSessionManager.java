@@ -1,6 +1,7 @@
 package com.brenpoly.cardboardxr.phoneapps;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -68,8 +69,13 @@ public final class ShizukuSessionManager {
                     Log.i(TAG, "ShizukuAppService connected and registered");
                     if (!mNotifGrantTriedForConnection) {
                         mNotifGrantTriedForConnection = true;
-                        mBgExecutor.execute(() -> grantNotificationListener(
-                                mAppContext.getPackageName() + "/com.brenpoly.cardboardxr.system.CardboardNotificationListener"));
+                        mBgExecutor.execute(() -> {
+                            grantNotificationListener(
+                                    mAppContext.getPackageName() + "/com.brenpoly.cardboardxr.system.CardboardNotificationListener");
+                            if (com.brenpoly.cardboardxr.system.CardboardNotificationListener.isHeadsUpSuppressedRequested()) {
+                                setHeadsUpSuppressedViaShizuku(true);
+                            }
+                        });
                     }
                 } else {
                     mRemoteService = null;
@@ -304,6 +310,121 @@ public final class ShizukuSessionManager {
         } catch (Throwable t) {
             Log.w(TAG, "setTorchViaShizuku transaction failed: " + t.getMessage());
             return 0;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    public boolean setBrightnessViaShizuku(float level01) {
+        IBinder remote = mRemoteService;
+        if (remote == null || !remote.isBinderAlive()) {
+            return false;
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ShizukuAppService.DESCRIPTOR);
+            data.writeFloat(level01);
+            remote.transact(ShizukuAppService.TX_SET_BRIGHTNESS, data, reply, 0);
+            reply.readException();
+            return reply.readInt() != 0;
+        } catch (Throwable t) {
+            Log.w(TAG, "setBrightnessViaShizuku failed: " + t.getMessage());
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    public boolean setWifiViaShizuku(boolean on) {
+        return transactBoolToggle(ShizukuAppService.TX_SET_WIFI, on, "setWifiViaShizuku");
+    }
+
+    public boolean setBluetoothViaShizuku(boolean on) {
+        return transactBoolToggle(ShizukuAppService.TX_SET_BLUETOOTH, on, "setBluetoothViaShizuku");
+    }
+
+    public boolean setDndViaShizuku(boolean on) {
+        return transactBoolToggle(ShizukuAppService.TX_SET_DND, on, "setDndViaShizuku");
+    }
+
+    public boolean setBatterySaverViaShizuku(boolean on) {
+        return transactBoolToggle(ShizukuAppService.TX_SET_BATTERY_SAVER, on, "setBatterySaverViaShizuku");
+    }
+
+    public boolean setAirplaneModeViaShizuku(boolean on) {
+        return transactBoolToggle(ShizukuAppService.TX_SET_AIRPLANE_MODE, on, "setAirplaneModeViaShizuku");
+    }
+
+    public boolean setHeadsUpSuppressedViaShizuku(boolean suppress) {
+        return transactBoolToggle(ShizukuAppService.TX_SET_HEADS_UP_SUPPRESSED, suppress, "setHeadsUpSuppressedViaShizuku");
+    }
+
+    public void suppressCallOverlayViaShizuku(String callPkg) {
+        IBinder remote = mRemoteService;
+        if (remote == null || !remote.isBinderAlive()) {
+            return;
+        }
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ShizukuAppService.DESCRIPTOR);
+            data.writeString(callPkg != null ? callPkg : "");
+            remote.transact(ShizukuAppService.TX_SUPPRESS_CALL_OVERLAY, data, null, IBinder.FLAG_ONEWAY);
+        } catch (Throwable t) {
+            Log.w(TAG, "suppressCallOverlayViaShizuku failed: " + t.getMessage());
+        } finally {
+            data.recycle();
+        }
+    }
+
+    public boolean performCallActionViaShizuku(int actionType, PendingIntent pi, String callPkg, boolean preferRearCamera) {
+        IBinder remote = mRemoteService;
+        if (remote == null || !remote.isBinderAlive()) {
+            return false;
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ShizukuAppService.DESCRIPTOR);
+            data.writeInt(actionType);
+            data.writeString(callPkg != null ? callPkg : "");
+            data.writeInt(preferRearCamera ? 1 : 0);
+            if (pi != null) {
+                data.writeInt(1);
+                pi.writeToParcel(data, 0);
+            } else {
+                data.writeInt(0);
+            }
+            remote.transact(ShizukuAppService.TX_PERFORM_CALL_ACTION, data, reply, 0);
+            reply.readException();
+            return reply.readInt() != 0;
+        } catch (Throwable t) {
+            Log.w(TAG, "performCallActionViaShizuku failed: " + t.getMessage());
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    private boolean transactBoolToggle(int txCode, boolean on, String label) {
+        IBinder remote = mRemoteService;
+        if (remote == null || !remote.isBinderAlive()) {
+            return false;
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ShizukuAppService.DESCRIPTOR);
+            data.writeInt(on ? 1 : 0);
+            remote.transact(txCode, data, reply, 0);
+            reply.readException();
+            return reply.readInt() != 0;
+        } catch (Throwable t) {
+            Log.w(TAG, label + " failed: " + t.getMessage());
+            return false;
         } finally {
             data.recycle();
             reply.recycle();

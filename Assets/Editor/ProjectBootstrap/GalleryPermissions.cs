@@ -26,6 +26,7 @@ namespace ProjectBootstrap
 
             var changed = false;
             changed |= EnsurePermission(document, manifest, "android.permission.READ_MEDIA_IMAGES", maxSdk: null);
+            changed |= EnsurePermission(document, manifest, "android.permission.READ_MEDIA_VIDEO", maxSdk: null);
             changed |= EnsurePermission(document, manifest, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED", maxSdk: null);
             changed |= EnsurePermission(document, manifest, "android.permission.READ_EXTERNAL_STORAGE", maxSdk: "32");
 

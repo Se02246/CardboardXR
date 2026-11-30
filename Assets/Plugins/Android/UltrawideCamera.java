@@ -80,6 +80,7 @@ public final class UltrawideCamera {
     private byte[] mVRow;
     private volatile boolean mHasNewFrame;
     private volatile boolean mRunning;
+    private volatile boolean mDisconnected;
 
     public UltrawideCamera(Context context) {
         mContext = context.getApplicationContext();
@@ -89,6 +90,7 @@ public final class UltrawideCamera {
     public int getHeight() { return mHeight; }
     public float getHorizontalFovDeg() { return mHorizontalFovDeg; }
     public float getVerticalFovDeg() { return mVerticalFovDeg; }
+    public boolean isDisconnected() { return mDisconnected; }
 
     public static boolean isActiveRunning() {
         UltrawideCamera inst = sActiveInstance;
@@ -173,6 +175,7 @@ public final class UltrawideCamera {
     public synchronized void start() {
         if (mRunning)
             return;
+        mDisconnected = false;
         mRunning = true;
         sActiveInstance = this;
 
@@ -243,6 +246,7 @@ public final class UltrawideCamera {
                 public void onDisconnected(CameraDevice camera) {
                     camera.close();
                     if (mDevice == camera) mDevice = null;
+                    mDisconnected = true;
                 }
 
                 @Override
@@ -250,6 +254,7 @@ public final class UltrawideCamera {
                     Log.w(TAG, "Camera error: " + error);
                     camera.close();
                     if (mDevice == camera) mDevice = null;
+                    mDisconnected = true;
                 }
             }, mHandler);
         } catch (Throwable t) {
@@ -433,6 +438,7 @@ public final class UltrawideCamera {
 
     public synchronized void stop() {
         mRunning = false;
+        mDisconnected = false;
         mHasNewFrame = false;
         if (sActiveInstance == this)
             sActiveInstance = null;

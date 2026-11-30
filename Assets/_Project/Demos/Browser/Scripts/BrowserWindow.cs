@@ -369,7 +369,7 @@ namespace CardboardXR.Demos.Browser
 #endif
         }
 
-        void GoBack()
+        public void GoBack()
         {
             m_OnFocus?.Invoke(this);
             if (m_Vr360Active)

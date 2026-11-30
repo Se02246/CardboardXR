@@ -178,7 +178,9 @@ namespace CardboardXR.Hands
             var now = Time.unscaledTime;
             var lockout = LockoutForSource(source, target);
             var lockedOut = now - s_LastClick < lockout;
-            var route = Order(!lockedOut && SettingsSummoner.TryConsumePinch(), SettingsSummoner.IsPanelOpen, IsButton(target),
+            var route = Order(!lockedOut && SettingsSummoner.TryConsumePinch(),
+                SettingsSummoner.IsPanelOpen || SettingsPanelHub.IsNotificationCenterOpen || SettingsPanelHub.IsControlCenterOpen,
+                IsButton(target),
                 handler != null ? () => handler.TryBeginPinch(target, source) : null,
                 canGrab,
                 (source == PinchSource.Hand || source == PinchSource.Watch) && target != null && target.GetComponentInParent<PlacedObject>() != null,

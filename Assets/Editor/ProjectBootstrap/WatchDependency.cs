@@ -42,6 +42,6 @@ namespace ProjectBootstrap
                 File.AppendAllText(proguardPath, "\n" + k_Keep + "\n");
         }
 
-        const string k_Keep = "-keep class com.brenpoly.cardboardxr.watch.** { *; }\n-keep class com.brenpoly.cardboardxr.browser.** { *; }\n-keep class com.brenpoly.cardboardxr.camera.** { *; }";
+        const string k_Keep = "-keep class com.brenpoly.cardboardxr.watch.** { *; }\n-keep class com.brenpoly.cardboardxr.browser.** { *; }\n-keep class com.brenpoly.cardboardxr.camera.** { *; }\n-keep class com.brenpoly.cardboardxr.video.** { *; }\n-keep class com.brenpoly.cardboardxr.gallery.** { *; }\n-keep class com.brenpoly.cardboardxr.input.** { *; }\n-keep class com.brenpoly.cardboardxr.recording.** { *; }";
     }
 }

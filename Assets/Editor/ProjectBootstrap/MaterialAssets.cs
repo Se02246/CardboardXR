@@ -21,8 +21,10 @@ namespace ProjectBootstrap
         const string MobileSdfShader = "TextMeshPro/Mobile/Distance Field";
         const string VisionGlassShaderPath = "Assets/_Project/Shaders/VisionGlass.shader";
         const string RoundedScreenShaderPath = "Assets/_Project/Shaders/RoundedScreen.shader";
+        const string BlobShadowShaderPath = "Assets/_Project/Shaders/WindowBlobShadow.shader";
         const string VisionGlassMatPath = UiFolder + "/Vision Glass.mat";
         const string RoundedScreenMatPath = UiFolder + "/Rounded Screen.mat";
+        const string BlobShadowMatPath = UiFolder + "/Window Blob Shadow.mat";
 
         public static void Ensure()
         {
@@ -33,6 +35,7 @@ namespace ProjectBootstrap
             if (assets != null && assets.Regular != null && assets.Medium != null && assets.Icons != null && assets.Round != null)
             {
                 AddMissingIcons(assets.Icons);
+                EnsureControlCenterIcon(assets);
                 EnsureVisionMaterials(assets);
                 return;
             }
@@ -41,25 +44,38 @@ namespace ProjectBootstrap
             var medium = FontAsset("Roboto-Medium.ttf", "Roboto Medium SDF", null);
             var icons = FontAsset("MaterialIconsRound-Regular.otf", "Material Icons SDF", M3Icons.AllGlyphs());
             var round = RoundSprite();
+            var ccIcon = ControlCenterSprite();
             if (assets == null)
             {
                 assets = ScriptableObject.CreateInstance<M3Assets>();
                 AssetDatabase.CreateAsset(assets, path);
             }
-            assets.Set(regular, medium, icons, round);
+            assets.Set(regular, medium, icons, round, ccIcon);
             EnsureVisionMaterials(assets);
             EditorUtility.SetDirty(assets);
             AssetDatabase.SaveAssets();
             Debug.Log("[MaterialAssets] Made the Material UI's fonts, shapes, and visionOS glass materials");
         }
 
+        static void EnsureControlCenterIcon(M3Assets assets)
+        {
+            var cc = ControlCenterSprite();
+            if (cc != null && assets.ControlCenterIcon != cc)
+            {
+                assets.SetControlCenterIcon(cc);
+                EditorUtility.SetDirty(assets);
+                AssetDatabase.SaveAssets();
+            }
+        }
+
         static void EnsureVisionMaterials(M3Assets assets)
         {
             var glassMat = EnsureUiMaterial(VisionGlassMatPath, VisionGlassShaderPath, M3Assets.k_VisionGlassShader, "Vision Glass");
             var screenMat = EnsureUiMaterial(RoundedScreenMatPath, RoundedScreenShaderPath, M3Assets.k_RoundedScreenShader, "Rounded Screen");
-            if (assets.GlassMaterial != glassMat || assets.RoundedScreenMaterial != screenMat)
+            var shadowMat = EnsureUiMaterial(BlobShadowMatPath, BlobShadowShaderPath, M3Assets.k_BlobShadowShader, "Window Blob Shadow");
+            if (assets.GlassMaterial != glassMat || assets.RoundedScreenMaterial != screenMat || assets.BlobShadowMaterial != shadowMat)
             {
-                assets.SetMaterials(glassMat, screenMat);
+                assets.SetMaterials(glassMat, screenMat, shadowMat);
                 EditorUtility.SetDirty(assets);
                 AssetDatabase.SaveAssets();
             }
@@ -240,6 +256,18 @@ namespace ProjectBootstrap
             if (existing != null)
                 return existing;
             var sprite = M3Shapes.CreateRound();
+            AssetDatabase.CreateAsset(sprite.texture, path);
+            AssetDatabase.AddObjectToAsset(sprite, sprite.texture);
+            return sprite;
+        }
+
+        static Sprite ControlCenterSprite()
+        {
+            var path = $"{UiFolder}/M3 Control Center.asset";
+            var existing = AssetDatabase.LoadAllAssetsAtPath(path).OfType<Sprite>().FirstOrDefault();
+            if (existing != null)
+                return existing;
+            var sprite = M3Shapes.CreateControlCenterSwitches();
             AssetDatabase.CreateAsset(sprite.texture, path);
             AssetDatabase.AddObjectToAsset(sprite, sprite.texture);
             return sprite;

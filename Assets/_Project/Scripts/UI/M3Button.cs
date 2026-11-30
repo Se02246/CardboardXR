@@ -38,6 +38,7 @@ namespace CardboardXR.UI
         [SerializeField] Image m_Outline;
         [SerializeField] TMP_Text m_Label;
         [SerializeField] TMP_Text m_Icon;
+        [SerializeField] Image m_IconImage;
         [SerializeField] M3StateLayer m_StateLayer;
         [SerializeField] Color m_SwatchColor = Color.white;
 
@@ -49,6 +50,7 @@ namespace CardboardXR.UI
         public Variant ButtonVariant => m_Variant;
 
         public TMP_Text IconGraphic => m_Icon;
+        public Image IconImage => m_IconImage;
         public Image Container => m_Container;
 
         public bool Selected
@@ -81,7 +83,7 @@ namespace CardboardXR.UI
             set
             {
                 if (m_Label != null)
-                    m_Label.text = value;
+                    M3LocalizedText.Bind(m_Label, value);
             }
         }
 
@@ -96,7 +98,7 @@ namespace CardboardXR.UI
         }
 
         public void Initialize(Variant variant, Button button, Image container, Image outline, TMP_Text label, TMP_Text icon,
-            M3StateLayer stateLayer, Color swatchColor)
+            M3StateLayer stateLayer, Color swatchColor, Image iconImage = null)
         {
             m_Variant = variant;
             m_Button = button;
@@ -104,6 +106,7 @@ namespace CardboardXR.UI
             m_Outline = outline;
             m_Label = label;
             m_Icon = icon;
+            m_IconImage = iconImage;
             m_StateLayer = stateLayer;
             m_SwatchColor = swatchColor;
             Apply();
@@ -169,6 +172,10 @@ namespace CardboardXR.UI
                 m_Outline.color = outline;
             if (m_Icon != null)
                 m_Icon.color = m_Variant != Variant.Swatch ? content
+                    : !m_Selected ? Color.clear
+                    : M3Theme.Contrast(m_SwatchColor, Color.black) > M3Theme.Contrast(m_SwatchColor, Color.white) ? M3Theme.Surface : Color.white;
+            if (m_IconImage != null)
+                m_IconImage.color = m_Variant != Variant.Swatch ? content
                     : !m_Selected ? Color.clear
                     : M3Theme.Contrast(m_SwatchColor, Color.black) > M3Theme.Contrast(m_SwatchColor, Color.white) ? M3Theme.Surface : Color.white;
             if (m_Label != null)

@@ -14,6 +14,7 @@ Shader "CardboardXR/Passthrough"
         _PadScale ("Ambient Pad Scale", Float) = 1.0
         _HasAmbient ("Has Ambient Map", Float) = 0.0
         _VignetteStrength ("Peripheral Vignette Strength", Range(0.0, 1.0)) = 0.85
+        _FocusDimAmount ("Modal Focus Dim", Range(0.0, 1.0)) = 0.0
     }
 
     SubShader
@@ -53,7 +54,9 @@ Shader "CardboardXR/Passthrough"
                 float _PadScale;
                 float _HasAmbient;
                 float _VignetteStrength;
+                float _FocusDimAmount;
             CBUFFER_END
+            float _CinemaDimAmount;
 
             struct Attributes
             {
@@ -90,6 +93,21 @@ Shader "CardboardXR/Passthrough"
                 return SAMPLE_TEXTURE2D(_AmbientMap, sampler_AmbientMap, clamp(uv, 0.02, 0.98)).rgb;
             }
 
+            half3 ApplyFocusDim(half3 col, float2 innerUv)
+            {
+                if (_FocusDimAmount > 0.001)
+                {
+                    half luma = dot(col, half3(0.299h, 0.587h, 0.114h));
+                    col = lerp(col, half3(luma, luma, luma), (half)(_FocusDimAmount * 0.10));
+                    col *= (half)(1.0 - _FocusDimAmount * 0.20);
+                }
+                if (_CinemaDimAmount > 0.001)
+                {
+                    col *= (half)lerp(1.0, 0.08, saturate(_CinemaDimAmount));
+                }
+                return col;
+            }
+
             half4 Frag(Varyings input) : SV_Target
             {
                 float pad = max(1.0, _PadScale);
@@ -98,7 +116,7 @@ Shader "CardboardXR/Passthrough"
                 // Crisp 1:1 center sample.
                 half3 sharp = SampleSharp(innerUv);
                 if (pad <= 1.001 || _HasAmbient < 0.5)
-                    return half4(sharp, 1.0);
+                    return half4(ApplyFocusDim(sharp, innerUv), 1.0);
 
                 // Rounded-rectangle signed distance around the exact [0..1] 1:1 camera frame.
                 // Generous corner radius + 3-stage progressive optical defocus (sharp -> soft bokeh
@@ -112,7 +130,7 @@ Shader "CardboardXR/Passthrough"
                 // starting slightly inside the frame edge.
                 float midBlend = smoothstep(-0.085, 0.015, sd);
                 if (midBlend <= 0.001)
-                    return half4(sharp, 1.0);
+                    return half4(ApplyFocusDim(sharp, innerUv), 1.0);
 
                 // Stage 2 -> Stage 3: soft bokeh dissolves smoothly into deep velvety Ambilight.
                 float deepBlend = smoothstep(-0.025, 0.145, sd);
@@ -142,7 +160,7 @@ Shader "CardboardXR/Passthrough"
                 half dim = lerp(1.0h, 0.54h, smoothstep(0.0, 0.95, outDist));
                 half3 blurred = lerp(midColor, ambient, deepBlend) * dim;
                 half3 color = lerp(sharp, blurred, midBlend) * vignette;
-                return half4(color, 1.0);
+                return half4(ApplyFocusDim(color, innerUv), 1.0);
             }
             ENDHLSL
         }

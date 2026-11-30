@@ -2,8 +2,11 @@ package com.brenpoly.cardboardxr.phoneapps;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -22,12 +25,15 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
+
+import com.brenpoly.cardboardxr.system.CardboardNotificationListener;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -85,19 +91,24 @@ public final class PhoneAppHost {
         final String activityName;
         final String label;
         final int colorRgb;
+        final boolean supportsLandscape;
+        final int supportedAspectMask;
         volatile byte[] iconPngCache;
 
-        AppEntry(String pkg, String act, String lbl, int rgb) {
+        AppEntry(String pkg, String act, String lbl, int rgb, int aspectMask) {
             packageName = pkg;
             activityName = act;
             label = lbl;
             colorRgb = rgb;
+            supportedAspectMask = aspectMask != 0 ? aspectMask : PhoneAppSession.BIT_9_16;
+            supportsLandscape = (supportedAspectMask & (PhoneAppSession.BIT_16_9 | PhoneAppSession.BIT_4_3)) != 0;
         }
     }
 
     private final Activity mActivity;
     private final ShizukuSessionManager mShizuku;
     private final List<AppEntry> mApps = new ArrayList<>();
+    private final Map<String, Integer> mAspectMaskCache = Collections.synchronizedMap(new HashMap<>());
     private final Set<PhoneAppSession> mSessions = Collections.synchronizedSet(new HashSet<>());
     private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor();
 
@@ -242,7 +253,27 @@ public final class PhoneAppHost {
                     CharSequence cs = ri.loadLabel(pm);
                     String label = (cs != null && cs.length() > 0) ? cs.toString().trim() : pkg;
                     int rgb = paletteColorForPackage(pkg);
-                    byPkg.put(pkg, new AppEntry(pkg, ri.activityInfo.name, label, rgb));
+                    int aspectMask = detectSupportedAspectMask(pm, pkg, ri.activityInfo.name, ri.activityInfo);
+                    mAspectMaskCache.putIfAbsent(pkg, aspectMask);
+                    Integer cachedMask = mAspectMaskCache.get(pkg);
+                    int effectiveMask = cachedMask != null ? cachedMask : aspectMask;
+                    byPkg.put(pkg, new AppEntry(pkg, ri.activityInfo.name, label, rgb, effectiveMask));
+                }
+            }
+
+            if (!byPkg.containsKey("com.android.settings")) {
+                try {
+                    Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
+                    ResolveInfo sri = pm.resolveActivity(settingsIntent, PackageManager.MATCH_DEFAULT_ONLY);
+                    if (sri != null && sri.activityInfo != null) {
+                        String pkg = sri.activityInfo.packageName != null ? sri.activityInfo.packageName : "com.android.settings";
+                        byPkg.put("com.android.settings", new AppEntry(pkg, sri.activityInfo.name,
+                                "Phone Settings", paletteColorForPackage(pkg), PhoneAppSession.ALL_ASPECTS_MASK));
+                    } else {
+                        byPkg.put("com.android.settings", new AppEntry("com.android.settings", "",
+                                "Phone Settings", paletteColorForPackage("com.android.settings"), PhoneAppSession.ALL_ASPECTS_MASK));
+                    }
+                } catch (Throwable ignored) {
                 }
             }
 
@@ -289,6 +320,149 @@ public final class PhoneAppHost {
     public int getAppColorRgb(int index) {
         AppEntry e = entryAt(index);
         return e != null ? e.colorRgb : 0x3B82F6;
+    }
+
+    public boolean getAppSupportsLandscape(int index) {
+        int mask = getAppSupportedAspectMask(index);
+        return (mask & (PhoneAppSession.BIT_16_9 | PhoneAppSession.BIT_4_3)) != 0;
+    }
+
+    public int getAppSupportedAspectMask(int index) {
+        AppEntry e = entryAt(index);
+        if (e == null) {
+            return PhoneAppSession.ALL_ASPECTS_MASK;
+        }
+        Integer cached = mAspectMaskCache.get(e.packageName);
+        return cached != null ? cached : e.supportedAspectMask;
+    }
+
+    public boolean supportsLandscape(String packageName, String activityName) {
+        int mask = getSupportedAspectMask(packageName, activityName);
+        return (mask & (PhoneAppSession.BIT_16_9 | PhoneAppSession.BIT_4_3)) != 0;
+    }
+
+    public int getSupportedAspectMask(String packageName, String activityName) {
+        if (packageName == null || packageName.isEmpty()) {
+            return PhoneAppSession.ALL_ASPECTS_MASK;
+        }
+        Integer cached = mAspectMaskCache.get(packageName);
+        if (cached != null) {
+            return cached;
+        }
+        int detected = PhoneAppSession.ALL_ASPECTS_MASK;
+        if (mActivity != null) {
+            detected = detectSupportedAspectMask(mActivity.getPackageManager(), packageName, activityName, null);
+        }
+        mAspectMaskCache.put(packageName, detected);
+        return detected;
+    }
+
+    void markPackagePortraitOnly(String packageName) {
+        if (packageName != null && !packageName.isEmpty()) {
+            Integer cur = mAspectMaskCache.get(packageName);
+            int baseMask = cur != null ? cur : PhoneAppSession.PORTRAIT_ONLY_MASK;
+            int updated = baseMask & ~(PhoneAppSession.BIT_16_9 | PhoneAppSession.BIT_4_3);
+            mAspectMaskCache.put(packageName, updated != 0 ? updated : PhoneAppSession.BIT_9_16);
+        }
+    }
+
+    public static boolean isPortraitOnlyOrientation(int ori) {
+        return ori == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                || ori == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                || ori == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                || ori == ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
+    }
+
+    public static boolean isLandscapeOnlyOrientation(int ori) {
+        return ori == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                || ori == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                || ori == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                || ori == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
+    }
+
+    private static int detectSupportedAspectMask(PackageManager pm, String pkg, String activityName, ActivityInfo resolvedInfo) {
+        if (pm == null || pkg == null || pkg.isEmpty()) {
+            return PhoneAppSession.ALL_ASPECTS_MASK;
+        }
+        try {
+            ActivityInfo ai = resolvedInfo;
+            if (ai == null && activityName != null && !activityName.isEmpty()) {
+                try {
+                    ai = pm.getActivityInfo(new ComponentName(pkg, activityName), 0);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (ai == null) {
+                Intent launch = pm.getLaunchIntentForPackage(pkg);
+                if (launch != null) {
+                    ResolveInfo ri = pm.resolveActivity(launch, 0);
+                    if (ri != null) {
+                        ai = ri.activityInfo;
+                    }
+                }
+            }
+            if (ai == null) {
+                return PhoneAppSession.ALL_ASPECTS_MASK;
+            }
+            if (ai.targetActivity != null && !ai.targetActivity.isEmpty()) {
+                try {
+                    ActivityInfo target = pm.getActivityInfo(new ComponentName(pkg, ai.targetActivity), 0);
+                    if (target != null) {
+                        ai = target;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            int mask = PhoneAppSession.ALL_ASPECTS_MASK;
+            boolean resizeable = isActivityResizeable(ai);
+            if (isPortraitOnlyOrientation(ai.screenOrientation)) {
+                mask &= ~(PhoneAppSession.BIT_16_9 | PhoneAppSession.BIT_4_3);
+                if (!resizeable) {
+                    mask &= ~PhoneAppSession.BIT_3_4;
+                }
+            } else if (isLandscapeOnlyOrientation(ai.screenOrientation)) {
+                mask &= ~(PhoneAppSession.BIT_3_4 | PhoneAppSession.BIT_9_16);
+                if (!resizeable) {
+                    mask &= ~PhoneAppSession.BIT_4_3;
+                }
+            }
+            float minAspect = readAspectFloat(ai, "minAspectRatio");
+            float maxAspect = readAspectFloat(ai, "maxAspectRatio");
+            if (maxAspect > 0.01f && maxAspect < 1.65f) {
+                int candidate = mask & ~(PhoneAppSession.BIT_16_9 | PhoneAppSession.BIT_9_16);
+                if (candidate != 0) {
+                    mask = candidate;
+                }
+            }
+            if (minAspect > 0.01f && minAspect > 1.45f) {
+                int candidate = mask & ~(PhoneAppSession.BIT_4_3 | PhoneAppSession.BIT_3_4);
+                if (candidate != 0) {
+                    mask = candidate;
+                }
+            }
+            return mask != 0 ? mask : PhoneAppSession.BIT_9_16;
+        } catch (Throwable ignored) {
+            return PhoneAppSession.ALL_ASPECTS_MASK;
+        }
+    }
+
+    private static boolean isActivityResizeable(ActivityInfo ai) {
+        try {
+            java.lang.reflect.Field f = ActivityInfo.class.getField("resizeMode");
+            int mode = f.getInt(ai);
+            return mode != 0; // RESIZE_MODE_UNRESIZEABLE == 0
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static float readAspectFloat(ActivityInfo ai, String fieldName) {
+        try {
+            java.lang.reflect.Field f = ActivityInfo.class.getField(fieldName);
+            return f.getFloat(ai);
+        } catch (Throwable ignored) {
+            return 0f;
+        }
     }
 
     public byte[] getAppIconPngIfCached(int index) {
@@ -415,9 +589,45 @@ public final class PhoneAppHost {
     }
 
     public PhoneAppSession createSession(String packageName, String activityName, boolean landscape) {
-        PhoneAppSession session = new PhoneAppSession(this, packageName, activityName, landscape);
+        int mask = getSupportedAspectMask(packageName, activityName);
+        int aspect = landscape && ((mask & PhoneAppSession.BIT_16_9) != 0)
+                ? PhoneAppSession.RATIO_16_9
+                : ((mask & PhoneAppSession.BIT_4_3) != 0 && landscape ? PhoneAppSession.RATIO_4_3 : PhoneAppSession.RATIO_9_16);
+        return createSessionWithAspect(packageName, activityName, aspect, mask, null);
+    }
+
+    public PhoneAppSession createSession(String packageName, String activityName, boolean landscape, boolean supportsLandscape) {
+        int mask = supportsLandscape ? PhoneAppSession.ALL_ASPECTS_MASK : PhoneAppSession.PORTRAIT_ONLY_MASK;
+        int aspect = landscape && supportsLandscape ? PhoneAppSession.RATIO_16_9 : PhoneAppSession.RATIO_9_16;
+        return createSessionWithAspect(packageName, activityName, aspect, mask, null);
+    }
+
+    public PhoneAppSession createSession(
+            String packageName, String activityName, boolean landscape, boolean supportsLandscape, String notificationKey) {
+        int mask = supportsLandscape ? PhoneAppSession.ALL_ASPECTS_MASK : PhoneAppSession.PORTRAIT_ONLY_MASK;
+        int aspect = landscape && supportsLandscape ? PhoneAppSession.RATIO_16_9 : PhoneAppSession.RATIO_9_16;
+        return createSessionWithAspect(packageName, activityName, aspect, mask, notificationKey);
+    }
+
+    public PhoneAppSession createSessionWithAspect(
+            String packageName, String activityName, int aspectRatioOrdinal, int supportedAspectMask, String notificationKey) {
+        PhoneAppSession session = new PhoneAppSession(this, packageName, activityName, aspectRatioOrdinal, supportedAspectMask, notificationKey);
         mSessions.add(session);
         return session;
+    }
+
+    String getVrPackageName() {
+        return mActivity != null ? mActivity.getPackageName() : "";
+    }
+
+    String getVrComponentName() {
+        return mActivity != null && mActivity.getComponentName() != null
+                ? mActivity.getComponentName().flattenToString()
+                : "";
+    }
+
+    Activity getHostActivity() {
+        return mActivity;
     }
 
     void removeSession(PhoneAppSession session) {
@@ -487,16 +697,38 @@ public final class PhoneAppHost {
 
     // One live VirtualDisplay + ImageReader capture + input injection session for one phone app window.
     public static final class PhoneAppSession {
-        // 64-byte RGBA stride-aligned resolutions (432*4 = 1728, 896*4 = 3584) avoid per-row padding copies.
-        public static final int PORTRAIT_W = 432;
-        public static final int PORTRAIT_H = 864;
-        public static final int PORTRAIT_DPI = 200;
+        public static final int RATIO_16_9 = 0;
+        public static final int RATIO_3_4 = 1;
+        public static final int RATIO_4_3 = 2;
+        public static final int RATIO_9_16 = 3;
 
-        public static final int LANDSCAPE_W = 896;
-        public static final int LANDSCAPE_H = 504;
-        public static final int LANDSCAPE_DPI = 180;
+        public static final int BIT_16_9 = 1 << 0;
+        public static final int BIT_3_4 = 1 << 1;
+        public static final int BIT_4_3 = 1 << 2;
+        public static final int BIT_9_16 = 1 << 3;
+        public static final int PORTRAIT_ONLY_MASK = BIT_3_4 | BIT_9_16;
+        public static final int ALL_ASPECTS_MASK = BIT_16_9 | BIT_3_4 | BIT_4_3 | BIT_9_16;
 
-        private static final int MAX_BUFFER_BYTES = 896 * 864 * 4;
+        // 64-byte RGBA stride-aligned resolutions across 16:9, 3:4, 4:3, and 9:16.
+        public static final int R169_W = 1280;
+        public static final int R169_H = 720;
+        public static final int R169_DPI = 180;
+
+        public static final int R34_W = 672;
+        public static final int R34_H = 896;
+        public static final int R34_DPI = 190;
+
+        public static final int R43_W = 1024;
+        public static final int R43_H = 768;
+        public static final int R43_DPI = 180;
+
+        public static final int R916_W = 432;
+        public static final int R916_H = 768;
+        public static final int R916_DPI = 190;
+
+        private static final int MAX_DIM_W = 1280;
+        private static final int MAX_DIM_H = 896;
+        private static final int MAX_BUFFER_BYTES = 1280 * 720 * 4;
         private static final long MIN_CAPTURE_INTERVAL_MS = 30L;
 
         private final PhoneAppHost mHost;
@@ -510,7 +742,7 @@ public final class PhoneAppHost {
                 ByteBuffer.allocateDirect(MAX_BUFFER_BYTES),
                 ByteBuffer.allocateDirect(MAX_BUFFER_BYTES),
         };
-        private final byte[] mRowScratch = new byte[896 * 4];
+        private final byte[] mRowScratch = new byte[MAX_DIM_W * 4];
         private int mFrontIdx = 0;
         private int mWriteIdx = 1;
 
@@ -520,7 +752,13 @@ public final class PhoneAppHost {
         private Handler mWorkerHandler;
         private ImageReader mImageReader;
 
+        private volatile int mAspectOrdinal;
         private volatile boolean mLandscape;
+        private volatile int mSupportedAspectMask;
+        private volatile boolean mSupportsLandscape;
+        private volatile boolean mUserToggledOrientation;
+        private volatile String mInitialNotificationKey;
+        private int mPortraitCheckHits;
         private volatile int mDisplayW;
         private volatile int mDisplayH;
         private volatile int mBackW;
@@ -567,13 +805,44 @@ public final class PhoneAppHost {
             }
         };
 
-        PhoneAppSession(PhoneAppHost host, String pkg, String activity, boolean landscape) {
+        private static int widthForAspect(int aspect) {
+            switch (aspect) {
+                case RATIO_16_9: return R169_W;
+                case RATIO_3_4: return R34_W;
+                case RATIO_4_3: return R43_W;
+                default: return R916_W;
+            }
+        }
+
+        private static int heightForAspect(int aspect) {
+            switch (aspect) {
+                case RATIO_16_9: return R169_H;
+                case RATIO_3_4: return R34_H;
+                case RATIO_4_3: return R43_H;
+                default: return R916_H;
+            }
+        }
+
+        private static int dpiForAspect(int aspect) {
+            switch (aspect) {
+                case RATIO_16_9: return R169_DPI;
+                case RATIO_3_4: return R34_DPI;
+                case RATIO_4_3: return R43_DPI;
+                default: return R916_DPI;
+            }
+        }
+
+        PhoneAppSession(PhoneAppHost host, String pkg, String activity, int aspectOrdinal, int supportedAspectMask, String notificationKey) {
             mHost = host;
             mPackageName = pkg;
             mActivityName = activity != null ? activity : "";
-            mLandscape = landscape;
-            mDisplayW = landscape ? LANDSCAPE_W : PORTRAIT_W;
-            mDisplayH = landscape ? LANDSCAPE_H : PORTRAIT_H;
+            mSupportedAspectMask = supportedAspectMask != 0 ? supportedAspectMask : BIT_9_16;
+            mSupportsLandscape = (mSupportedAspectMask & (BIT_16_9 | BIT_4_3)) != 0;
+            mInitialNotificationKey = notificationKey != null ? notificationKey : "";
+            mAspectOrdinal = aspectOrdinal;
+            mLandscape = aspectOrdinal == RATIO_16_9 || aspectOrdinal == RATIO_4_3;
+            mDisplayW = widthForAspect(aspectOrdinal);
+            mDisplayH = heightForAspect(aspectOrdinal);
             mFrontW = mDisplayW;
             mFrontH = mDisplayH;
             mBackW = mDisplayW;
@@ -588,6 +857,14 @@ public final class PhoneAppHost {
             mWorkerHandler = new Handler(mWorkerThread.getLooper());
 
             mWorkerHandler.post(this::startOnWorker);
+        }
+
+        public boolean supportsLandscape() {
+            return mSupportsLandscape;
+        }
+
+        public int getSupportedAspectMask() {
+            return mSupportedAspectMask;
         }
 
         public ByteBuffer getBuffer(int index) {
@@ -632,9 +909,10 @@ public final class PhoneAppHost {
                 return;
             }
             try {
-                int w = mLandscape ? LANDSCAPE_W : PORTRAIT_W;
-                int h = mLandscape ? LANDSCAPE_H : PORTRAIT_H;
-                int dpi = mLandscape ? LANDSCAPE_DPI : PORTRAIT_DPI;
+                int aspect = mAspectOrdinal;
+                int w = widthForAspect(aspect);
+                int h = heightForAspect(aspect);
+                int dpi = dpiForAspect(aspect);
                 mDisplayW = w;
                 mDisplayH = h;
 
@@ -671,13 +949,24 @@ public final class PhoneAppHost {
                     return;
                 }
                 mDisplayId = createdId;
-                String launchErr = launchAppRemote(remote, createdId, mPackageName, mActivityName);
-                if (launchErr != null && !launchErr.isEmpty()) {
-                    mLastError = launchErr;
-                    Log.w(TAG, "Launch warning for " + mPackageName + ": " + launchErr);
+                String notifKey = mInitialNotificationKey;
+                mInitialNotificationKey = "";
+                boolean openedDeepLink = notifKey != null && !notifKey.isEmpty()
+                        && openNotificationOnWorker(remote, createdId, notifKey);
+                if (!openedDeepLink) {
+                    String launchErr = launchAppRemote(remote, createdId, mPackageName, mActivityName);
+                    if (launchErr != null && !launchErr.isEmpty()) {
+                        mLastError = launchErr;
+                        Log.w(TAG, "Launch warning for " + mPackageName + ": " + launchErr);
+                    } else {
+                        mLastError = "";
+                        Log.i(TAG, "Launched " + mPackageName + " on display " + createdId + " (" + w + "x" + h + ")");
+                    }
                 } else {
                     mLastError = "";
-                    Log.i(TAG, "Launched " + mPackageName + " on display " + createdId + " (" + w + "x" + h + ")");
+                }
+                if (mSupportsLandscape && mLandscape) {
+                    mWorkerHandler.postDelayed(() -> checkRuntimePortraitLock(0), 1000L);
                 }
             } catch (Throwable t) {
                 mLastError = "Session start error: " + t.getMessage();
@@ -711,8 +1000,8 @@ public final class PhoneAppHost {
                 }
                 ByteBuffer src = planes[0].getBuffer();
                 int rowStride = planes[0].getRowStride();
-                int width = Math.min(896, image.getWidth());
-                int height = Math.min(864, image.getHeight());
+                int width = Math.min(MAX_DIM_W, image.getWidth());
+                int height = Math.min(MAX_DIM_H, image.getHeight());
                 int rowBytes = width * 4;
                 if (rowBytes <= 0 || height <= 0 || rowBytes * height > MAX_BUFFER_BYTES) {
                     return;
@@ -794,49 +1083,100 @@ public final class PhoneAppHost {
         }
 
         public void setLandscape(boolean landscape) {
-            if (mDisposed || mLandscape == landscape) {
+            setAspectRatio(landscape ? RATIO_16_9 : RATIO_9_16);
+        }
+
+        public void setAspectRatio(int aspectOrdinal) {
+            if (mDisposed) {
                 return;
             }
-            mLandscape = landscape;
-            mWorkerHandler.post(() -> {
-                if (mDisposed) {
+            mUserToggledOrientation = true;
+            if (mAspectOrdinal == aspectOrdinal) {
+                return;
+            }
+            mAspectOrdinal = aspectOrdinal;
+            mLandscape = aspectOrdinal == RATIO_16_9 || aspectOrdinal == RATIO_4_3;
+            mWorkerHandler.post(() -> resizeSessionOnWorker(aspectOrdinal));
+        }
+
+        private void checkRuntimePortraitLock(int attempt) {
+            if (mDisposed || !mSupportsLandscape || !mLandscape || mUserToggledOrientation) {
+                return;
+            }
+            int id = mDisplayId;
+            IBinder remote = mHost.getRemoteService();
+            if (id < 0 || remote == null || !remote.isBinderAlive()) {
+                return;
+            }
+            if (queryDisplayPortraitOnlyRemote(remote, id, mPackageName)) {
+                mPortraitCheckHits++;
+                if (mPortraitCheckHits < 2) {
+                    mWorkerHandler.postDelayed(() -> checkRuntimePortraitLock(attempt + 1), 600L);
                     return;
                 }
-                int id = mDisplayId;
-                IBinder remote = mHost.getRemoteService();
-                if (id < 0 || remote == null || !remote.isBinderAlive()) {
-                    return;
+                if (!mDisposed && mLandscape && !mUserToggledOrientation) {
+                    mSupportsLandscape = false;
+                    int nextMask = mSupportedAspectMask & ~(BIT_16_9 | BIT_4_3);
+                    mSupportedAspectMask = nextMask != 0 ? nextMask : BIT_9_16;
+                    mHost.markPackagePortraitOnly(mPackageName);
+                    mAspectOrdinal = RATIO_9_16;
+                    mLandscape = false;
+                    resizeSessionOnWorker(RATIO_9_16);
+                    Log.i(TAG, "Detected portrait-only runtime lock for " + mPackageName + "; switched to portrait view");
                 }
-                int newW = landscape ? LANDSCAPE_W : PORTRAIT_W;
-                int newH = landscape ? LANDSCAPE_H : PORTRAIT_H;
-                int newDpi = landscape ? LANDSCAPE_DPI : PORTRAIT_DPI;
-                ImageReader newReader = null;
-                ImageReader oldReader = mImageReader;
-                try {
-                    newReader = ImageReader.newInstance(newW, newH, PixelFormat.RGBA_8888, 3);
-                    newReader.setOnImageAvailableListener(this::onImageAvailable, mImageHandler);
-                    boolean ok = resizeDisplayRemote(remote, id, newW, newH, newDpi, newReader.getSurface());
-                    if (ok) {
+                return;
+            }
+            mPortraitCheckHits = 0;
+            if (attempt == 0) {
+                mWorkerHandler.postDelayed(() -> checkRuntimePortraitLock(1), 1500L);
+            }
+        }
+
+        private void resizeSessionOnWorker(int aspectOrdinal) {
+            if (mDisposed) {
+                return;
+            }
+            int id = mDisplayId;
+            IBinder remote = mHost.getRemoteService();
+            if (id < 0 || remote == null || !remote.isBinderAlive()) {
+                return;
+            }
+            int newW = widthForAspect(aspectOrdinal);
+            int newH = heightForAspect(aspectOrdinal);
+            int newDpi = dpiForAspect(aspectOrdinal);
+            ImageReader newReader = null;
+            ImageReader oldReader;
+            try {
+                newReader = ImageReader.newInstance(newW, newH, PixelFormat.RGBA_8888, 3);
+                newReader.setOnImageAvailableListener(this::onImageAvailable, mImageHandler);
+                boolean ok = resizeDisplayRemote(remote, id, newW, newH, newDpi, newReader.getSurface());
+                if (ok) {
+                    synchronized (mReaderLock) {
+                        oldReader = mImageReader;
+                        mImageReader = newReader;
                         mDisplayW = newW;
                         mDisplayH = newH;
-                        mImageReader = newReader;
-                        newReader = null;
-                        if (oldReader != null && oldReader != mImageReader) {
-                            oldReader.close();
-                        }
-                        Log.i(TAG, "Rotated display " + id + " -> " + newW + "x" + newH);
                     }
-                } catch (Throwable t) {
-                    mLastError = "Rotate error: " + t.getMessage();
-                } finally {
-                    if (newReader != null) {
+                    newReader = null;
+                    if (oldReader != null && oldReader != mImageReader) {
                         try {
-                            newReader.close();
+                            oldReader.setOnImageAvailableListener(null, null);
+                            oldReader.close();
                         } catch (Throwable ignored) {
                         }
                     }
+                    Log.i(TAG, "Rotated display " + id + " -> " + newW + "x" + newH);
                 }
-            });
+            } catch (Throwable t) {
+                mLastError = "Rotate error: " + t.getMessage();
+            } finally {
+                if (newReader != null) {
+                    try {
+                        newReader.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
         }
 
         public void clickNormalized(float u, float v) {
@@ -965,6 +1305,51 @@ public final class PhoneAppHost {
                 }
                 launchAppRemote(remote, id, mPackageName, mActivityName);
             });
+        }
+
+        public void openNotification(String notificationKey) {
+            if (mDisposed) {
+                return;
+            }
+            if (notificationKey == null || notificationKey.isEmpty()) {
+                relaunchApp();
+                return;
+            }
+            mWorkerHandler.post(() -> {
+                int id = mDisplayId;
+                IBinder remote = mHost.getRemoteService();
+                if (id < 0 || remote == null) {
+                    mInitialNotificationKey = notificationKey;
+                    return;
+                }
+                if (!openNotificationOnWorker(remote, id, notificationKey)) {
+                    launchAppRemote(remote, id, mPackageName, mActivityName);
+                }
+            });
+        }
+
+        private boolean openNotificationOnWorker(IBinder remote, int displayId, String notificationKey) {
+            PendingIntent pi = CardboardNotificationListener.getContentIntent(notificationKey);
+            if (pi == null) {
+                return false;
+            }
+            mHost.noteUserInteraction(displayId);
+            String vrPkg = mHost.getVrPackageName();
+            String vrComp = mHost.getVrComponentName();
+            String err = launchPendingIntentRemote(remote, displayId, pi, vrPkg, vrComp);
+            if (err != null && err.isEmpty()) {
+                Log.i(TAG, "Opened notification deep-link via Shizuku key=" + notificationKey + " display=" + displayId);
+                return true;
+            }
+            boolean localOk = CardboardNotificationListener.sendContentIntentToDisplay(
+                    mHost.getHostActivity(), notificationKey, displayId);
+            if (localOk) {
+                containRedirectRemote(remote, displayId, vrPkg, vrComp, true);
+                Log.i(TAG, "Opened notification deep-link via local PendingIntent key=" + notificationKey + " display=" + displayId);
+                return true;
+            }
+            Log.w(TAG, "Notification deep-link failed key=" + notificationKey + ": " + err);
+            return false;
         }
 
         public void typeText(String text, boolean submit) {
@@ -1128,6 +1513,62 @@ public final class PhoneAppHost {
                 return reply.readString();
             } catch (Throwable t) {
                 return "Launch IPC error: " + t.getMessage();
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        }
+
+        private static String launchPendingIntentRemote(IBinder remote, int id, PendingIntent pi, String vrPkg, String vrComp) {
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(ShizukuAppService.DESCRIPTOR);
+                data.writeInt(id);
+                data.writeString(vrPkg != null ? vrPkg : "");
+                data.writeString(vrComp != null ? vrComp : "");
+                data.writeInt(pi != null ? 1 : 0);
+                if (pi != null) {
+                    pi.writeToParcel(data, 0);
+                }
+                remote.transact(ShizukuAppService.TX_LAUNCH_PENDING_INTENT, data, reply, 0);
+                reply.readException();
+                return reply.readString();
+            } catch (Throwable t) {
+                return "PendingIntent IPC error: " + t.getMessage();
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        }
+
+        private static void containRedirectRemote(IBinder remote, int id, String vrPkg, String vrComp, boolean forceArm) {
+            Parcel data = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(ShizukuAppService.DESCRIPTOR);
+                data.writeInt(id);
+                data.writeString(vrPkg != null ? vrPkg : "");
+                data.writeString(vrComp != null ? vrComp : "");
+                data.writeInt(forceArm ? 1 : 0);
+                remote.transact(ShizukuAppService.TX_CONTAIN_REDIRECT, data, null, IBinder.FLAG_ONEWAY);
+            } catch (Throwable ignored) {
+            } finally {
+                data.recycle();
+            }
+        }
+
+        private static boolean queryDisplayPortraitOnlyRemote(IBinder remote, int id, String pkg) {
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(ShizukuAppService.DESCRIPTOR);
+                data.writeInt(id);
+                data.writeString(pkg != null ? pkg : "");
+                remote.transact(ShizukuAppService.TX_QUERY_DISPLAY_PORTRAIT_ONLY, data, reply, 0);
+                reply.readException();
+                return reply.readInt() != 0;
+            } catch (Throwable ignored) {
+                return false;
             } finally {
                 data.recycle();
                 reply.recycle();

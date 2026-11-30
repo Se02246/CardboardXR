@@ -3,44 +3,51 @@ using System.Collections.Generic;
 using CardboardXR.Hands;
 using CardboardXR.Stereo;
 using CardboardXR.UI;
-using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace CardboardXR.Demos.Browser
 {
-    // Floating Material 3 QWERTY keyboard for Web Cinema. Summoned by looking down and clicking the
-    // Keyboard icon beside the Apps button, movable with gaze or Watch gyro, and includes Voice Dictation.
+    // Floating Material 3 keyboard for Web Cinema.
+    // Opens directly into a compact Voice Dictation screen (round mic button + Spazio / Canc / A capo
+    // + switch to QWERTY keys) with no redundant text preview bar.
     public class BrowserKeyboard : MonoBehaviour
     {
         const float k_DefaultDistance = 1.28f;
         const float k_DefaultPitch = -18f;
         const float k_KeyHeight = 44f;
         const float k_KeyGap = 6f;
-        const string k_Placeholder = "Scrivi o detta un indirizzo / ricerca...";
 
-        static readonly Vector2 k_PanelSize = new(860f, 356f);
+        static readonly Vector2 k_VoicePanelSize = new(492f, 214f);
+        static readonly Vector2 k_KeysPanelSize = new(860f, 304f);
 
         RectTransform m_Panel;
-        TMP_Text m_PreviewText;
+        RectTransform m_VoiceRoot;
+        RectTransform m_KeysRoot;
         M3Button m_ShiftButton;
-        M3Button m_DictationButton;
-        Image m_DictationHalo;
+        M3Button m_VoiceMicButton;
+        M3Button m_KeysVoiceButton;
+        Image m_VoiceMicHalo;
         readonly List<(M3Button button, string lower, string upper)> m_LetterKeys = new();
         Func<Transform> m_HeadProvider;
         Func<BrowserWindow> m_TargetWindowProvider;
         string m_Buffer = "";
-        string m_DictationPartial = "";
+        string m_LivePartialSent = "";
         bool m_Shift;
+        bool m_KeysMode;
         bool m_WasDictating;
 
         public RectTransform Panel => m_Panel;
+        public RectTransform VoiceRoot => m_VoiceRoot;
+        public RectTransform KeysRoot => m_KeysRoot;
+        public M3Button VoiceMicButton => m_VoiceMicButton;
+        public bool IsKeysMode => m_KeysMode;
         public bool IsOpen => m_Panel != null && M3Fade.IsShown(m_Panel.gameObject);
 
         public static BrowserKeyboard Create(Transform parent, Func<Transform> headProvider,
             Func<BrowserWindow> targetWindowProvider)
         {
-            var panel = WorldUi.Panel("Browser Keyboard", parent, k_PanelSize, k_DefaultDistance, radius: 44f, scaleFactor: 0.72f);
+            var panel = WorldUi.Panel("Browser Keyboard", parent, k_VoicePanelSize, k_DefaultDistance, radius: 44f, scaleFactor: 0.72f);
             var kb = panel.gameObject.AddComponent<BrowserKeyboard>();
             kb.m_Panel = panel;
             kb.m_HeadProvider = headProvider;
@@ -61,22 +68,39 @@ namespace CardboardXR.Demos.Browser
 
         public void Show()
         {
+            SetKeysMode(false);
             var head = m_HeadProvider?.Invoke();
             if (head != null)
                 WorldUi.PlaceInFront(m_Panel, head, k_DefaultDistance, k_DefaultPitch);
             M3Fade.Show(m_Panel.gameObject);
-            Debug.Log("[Browser] Floating keyboard opened");
+            Debug.Log("[Browser] Floating keyboard opened (Voice mode)");
         }
 
         public void Hide()
         {
+            CommitLiveDictation();
             VoiceDictation.Stop(this);
-            m_DictationPartial = "";
             UpdateDictationVisuals(forceReset: true);
             if (!IsOpen)
                 return;
             M3Fade.Hide(m_Panel.gameObject);
             Debug.Log("[Browser] Floating keyboard closed");
+        }
+
+        public void SwitchToKeysMode() => SetKeysMode(true);
+
+        public void SwitchToVoiceMode() => SetKeysMode(false);
+
+        public void SetKeysMode(bool keysMode)
+        {
+            m_KeysMode = keysMode;
+            if (m_Panel != null)
+                m_Panel.sizeDelta = keysMode ? k_KeysPanelSize : k_VoicePanelSize;
+            if (m_VoiceRoot != null)
+                m_VoiceRoot.gameObject.SetActive(!keysMode);
+            if (m_KeysRoot != null)
+                m_KeysRoot.gameObject.SetActive(keysMode);
+            UpdateDictationVisuals(forceReset: false);
         }
 
         void OnDestroy() => VoiceDictation.Stop(this);
@@ -92,19 +116,45 @@ namespace CardboardXR.Demos.Browser
 
         void BuildUi()
         {
-            // Top bar: live preview pill (non-Selectable so double-clicking it grabs & moves the keyboard) + Clear + Close.
-            const float topY = 144f;
-            var previewBg = M3.Surface("Preview Pill", m_Panel, new Vector2(-62f, topY), new Vector2(670f, 44f),
-                M3Theme.GlassRecessed, M3Theme.k_ShapeFull, style: VisionSurfaceStyle.Recessed);
-            m_PreviewText = M3.Text("Preview", previewBg.rectTransform, k_Placeholder, M3Theme.Type.BodyLarge,
-                Vector2.zero, new Vector2(634f, 38f), M3Theme.OnSurfaceVariant, TextAlignmentOptions.Left);
-            m_PreviewText.textWrappingMode = TextWrappingModes.NoWrap;
+            BuildVoiceScreen();
+            BuildKeysScreen();
+            SetKeysMode(false);
+        }
 
-            M3.IconButton("Clear", m_Panel, "delete", M3Button.Variant.Tonal, new Vector2(315f, topY), ClearAll, 44f);
-            M3.IconButton("Close", m_Panel, "close", M3Button.Variant.Tonal, new Vector2(373f, topY), Hide, 44f);
+        void BuildVoiceScreen()
+        {
+            m_VoiceRoot = M3.Group("Voice Screen", m_Panel, Vector2.zero, k_VoicePanelSize);
 
-            // Row 1: 1-0 + Backspace
-            BuildRow(90f, new (string label, float width, Action onClick, M3Button.Variant variant)[]
+            M3.IconButton("Voice_Close", m_VoiceRoot, "close", M3Button.Variant.Tonal,
+                new Vector2(212f, 74f), Hide, 36f);
+
+            m_VoiceMicButton = M3.IconButton("Voice_Mic", m_VoiceRoot, "mic", M3Button.Variant.Tonal,
+                new Vector2(0f, 34f), OnVoiceDictationClicked, 84f);
+            if (m_VoiceMicButton != null)
+            {
+                m_VoiceMicHalo = M3.Surface("VoiceMicHalo", (RectTransform)m_VoiceMicButton.transform, Vector2.zero,
+                    new Vector2(102f, 102f), new Color(0.35f, 0.84f, 1f, 0f), M3Theme.k_ShapeFull,
+                    raycastTarget: false, style: VisionSurfaceStyle.Glossy);
+                m_VoiceMicHalo.transform.SetAsFirstSibling();
+            }
+
+            var toKeys = M3.Button("Voice_ToKeys", m_VoiceRoot, "Tasti", M3Button.Variant.Tonal,
+                new Vector2(-170f, -58f), SwitchToKeysMode, "keyboard", width: 98f);
+            SizeActionButton(toKeys, 98f);
+
+            M3.Key("Voice_Spazio", m_VoiceRoot, "Spazio", M3Button.Variant.Tonal,
+                new Vector2(-60f, -58f), new Vector2(104f, k_KeyHeight), () => TypeChar(" "));
+            M3.Key("Voice_Canc", m_VoiceRoot, "Canc", M3Button.Variant.Outlined,
+                new Vector2(52f, -58f), new Vector2(102f, k_KeyHeight), Backspace);
+            M3.Key("Voice_ACapo", m_VoiceRoot, "A capo", M3Button.Variant.Filled,
+                new Vector2(166f, -58f), new Vector2(108f, k_KeyHeight), Submit);
+        }
+
+        void BuildKeysScreen()
+        {
+            m_KeysRoot = M3.Group("Keys Screen", m_Panel, Vector2.zero, k_KeysPanelSize);
+
+            BuildRow(108f, new (string label, float width, Action onClick, M3Button.Variant variant)[]
             {
                 ("1", 64f, () => TypeChar("1"), M3Button.Variant.Tonal),
                 ("2", 64f, () => TypeChar("2"), M3Button.Variant.Tonal),
@@ -119,33 +169,30 @@ namespace CardboardXR.Demos.Browser
                 ("Canc", 94f, Backspace, M3Button.Variant.Outlined),
             });
 
-            // Row 2: Q-P
-            BuildLetterRow(36f, new[] { "q", "w", "e", "r", "t", "y", "u", "i", "o", "p" }, 74f);
+            BuildLetterRow(54f, new[] { "q", "w", "e", "r", "t", "y", "u", "i", "o", "p" }, 74f);
+            BuildLetterRow(0f, new[] { "a", "s", "d", "f", "g", "h", "j", "k", "l", "." }, 74f);
+            BuildShiftRow(-54f);
 
-            // Row 3: A-L + .
-            BuildLetterRow(-18f, new[] { "a", "s", "d", "f", "g", "h", "j", "k", "l", "." }, 74f);
+            m_KeysVoiceButton = M3.Button("Key_ToVoice", m_KeysRoot, "Voce", M3Button.Variant.Tonal,
+                new Vector2(-341f, -108f), SwitchToVoiceMode, "mic", width: 112f);
+            SizeActionButton(m_KeysVoiceButton, 112f);
 
-            // Row 4: Shift + Z-M + / + @
-            BuildShiftRow(-72f);
+            M3.Key("Key_Spazio", m_KeysRoot, "Spazio", M3Button.Variant.Tonal,
+                new Vector2(-88f, -108f), new Vector2(382f, k_KeyHeight), () => TypeChar(" "));
+            M3.Key("Key_CercaInvio", m_KeysRoot, "Cerca / Invio", M3Button.Variant.Filled,
+                new Vector2(227f, -108f), new Vector2(236f, k_KeyHeight), Submit);
+            M3.IconButton("Close", m_KeysRoot, "close", M3Button.Variant.Tonal,
+                new Vector2(375f, -108f), Hide, 44f);
+        }
 
-            // Row 5: Voice Dictation + Space + Search/Enter
-            m_DictationButton = M3.Button("Key_Dictation", m_Panel, "Detta", M3Button.Variant.Tonal,
-                new Vector2(-341f, -126f), OnVoiceDictationClicked, "mic", width: 112f);
-            if (m_DictationButton != null)
-            {
-                if (m_DictationButton.transform is RectTransform rt)
-                    rt.sizeDelta = new Vector2(112f, k_KeyHeight);
-                if (m_DictationButton.Container != null)
-                    m_DictationButton.Container.rectTransform.sizeDelta = new Vector2(112f, k_KeyHeight);
-                m_DictationHalo = M3.Surface("DictationHalo", (RectTransform)m_DictationButton.transform, Vector2.zero,
-                    new Vector2(124f, 54f), new Color(0.35f, 0.84f, 1f, 0f), M3Theme.k_ShapeFull,
-                    raycastTarget: false, style: VisionSurfaceStyle.Glossy);
-                m_DictationHalo.transform.SetAsFirstSibling();
-            }
-            M3.Key("Key_Spazio", m_Panel, "Spazio", M3Button.Variant.Tonal, new Vector2(-64f, -126f),
-                new Vector2(430f, k_KeyHeight), () => TypeChar(" "));
-            M3.Key("Key_CercaInvio", m_Panel, "Cerca / Invio", M3Button.Variant.Filled, new Vector2(277f, -126f),
-                new Vector2(240f, k_KeyHeight), Submit);
+        static void SizeActionButton(M3Button btn, float width)
+        {
+            if (btn == null)
+                return;
+            if (btn.transform is RectTransform rt)
+                rt.sizeDelta = new Vector2(width, k_KeyHeight);
+            if (btn.Container != null)
+                btn.Container.rectTransform.sizeDelta = new Vector2(width, k_KeyHeight);
         }
 
         void BuildRow(float y, (string label, float width, Action onClick, M3Button.Variant variant)[] keys)
@@ -158,7 +205,7 @@ namespace CardboardXR.Demos.Browser
             {
                 var k = keys[i];
                 var centerX = cursorX + k.width * 0.5f;
-                M3.Key($"Key_{k.label}", m_Panel, k.label, k.variant, new Vector2(centerX, y),
+                M3.Key($"Key_{k.label}", m_KeysRoot, k.label, k.variant, new Vector2(centerX, y),
                     new Vector2(k.width, k_KeyHeight), () => k.onClick());
                 cursorX += k.width + k_KeyGap;
             }
@@ -173,7 +220,7 @@ namespace CardboardXR.Demos.Browser
                 var lower = keys[i];
                 var upper = lower.ToUpperInvariant();
                 var centerX = cursorX + keyWidth * 0.5f;
-                var btn = M3.Key($"Key_{lower}", m_Panel, lower, M3Button.Variant.Tonal, new Vector2(centerX, y),
+                var btn = M3.Key($"Key_{lower}", m_KeysRoot, lower, M3Button.Variant.Tonal, new Vector2(centerX, y),
                     new Vector2(keyWidth, k_KeyHeight), () => TypeChar(m_Shift ? upper : lower));
                 if (lower != upper)
                     m_LetterKeys.Add((btn, lower, upper));
@@ -190,7 +237,7 @@ namespace CardboardXR.Demos.Browser
             var total = shiftW + letters.Length * letterW + symW * 2f + 9f * k_KeyGap;
             var cursorX = -total * 0.5f;
 
-            m_ShiftButton = M3.Key("Key_Shift", m_Panel, "Maiusc", M3Button.Variant.Outlined,
+            m_ShiftButton = M3.Key("Key_Shift", m_KeysRoot, "Maiusc", M3Button.Variant.Outlined,
                 new Vector2(cursorX + shiftW * 0.5f, y), new Vector2(shiftW, k_KeyHeight), ToggleShift);
             cursorX += shiftW + k_KeyGap;
 
@@ -198,18 +245,18 @@ namespace CardboardXR.Demos.Browser
             {
                 var lower = letters[i];
                 var upper = lower.ToUpperInvariant();
-                var btn = M3.Key($"Key_{lower}", m_Panel, lower, M3Button.Variant.Tonal,
+                var btn = M3.Key($"Key_{lower}", m_KeysRoot, lower, M3Button.Variant.Tonal,
                     new Vector2(cursorX + letterW * 0.5f, y), new Vector2(letterW, k_KeyHeight),
                     () => TypeChar(m_Shift ? upper : lower));
                 m_LetterKeys.Add((btn, lower, upper));
                 cursorX += letterW + k_KeyGap;
             }
 
-            M3.Key("Key_Slash", m_Panel, "/", M3Button.Variant.Tonal,
+            M3.Key("Key_Slash", m_KeysRoot, "/", M3Button.Variant.Tonal,
                 new Vector2(cursorX + symW * 0.5f, y), new Vector2(symW, k_KeyHeight), () => TypeChar("/"));
             cursorX += symW + k_KeyGap;
 
-            M3.Key("Key_At", m_Panel, "@", M3Button.Variant.Tonal,
+            M3.Key("Key_At", m_KeysRoot, "@", M3Button.Variant.Tonal,
                 new Vector2(cursorX + symW * 0.5f, y), new Vector2(symW, k_KeyHeight), () => TypeChar("@"));
         }
 
@@ -229,130 +276,120 @@ namespace CardboardXR.Demos.Browser
         {
             if (string.IsNullOrEmpty(ch))
                 return;
+            CommitLiveDictation();
             m_Buffer += ch;
-            RefreshPreview();
             m_TargetWindowProvider?.Invoke()?.TypeText(ch, false);
+        }
+
+        void CommitLiveDictation()
+        {
+            if (!string.IsNullOrEmpty(m_LivePartialSent))
+            {
+                m_Buffer += m_LivePartialSent;
+                m_LivePartialSent = "";
+            }
+        }
+
+        void ApplyLiveDeltaToTarget(string targetChunk)
+        {
+            VoiceDictation.ComputeIncrementalDiff(m_LivePartialSent, targetChunk, out var backspaces, out var append);
+            var win = m_TargetWindowProvider?.Invoke();
+            if (win != null)
+            {
+                for (var i = 0; i < backspaces; i++)
+                    win.TypeText("\b", false);
+                if (!string.IsNullOrEmpty(append))
+                    win.TypeText(append, false);
+            }
+            m_LivePartialSent = targetChunk;
         }
 
         void OnVoiceDictationClicked()
         {
-            m_DictationPartial = "";
+            if (ReferenceEquals(VoiceDictation.ActiveOwner, this) && VoiceDictation.IsListening)
+            {
+                CommitLiveDictation();
+                VoiceDictation.Stop(this);
+                UpdateDictationVisuals(forceReset: true);
+                return;
+            }
+            m_LivePartialSent = "";
             VoiceDictation.Toggle(this, OnVoiceFinalText, OnVoicePartialText);
             UpdateDictationVisuals(forceReset: false);
-            RefreshPreview();
         }
 
         void OnVoicePartialText(string partial)
         {
             if (!ReferenceEquals(VoiceDictation.ActiveOwner, this))
                 return;
-            m_DictationPartial = partial ?? "";
-            RefreshPreview();
+            var targetChunk = VoiceDictation.FormatDictatedAppend(m_Buffer, partial ?? "");
+            if (!string.IsNullOrEmpty(targetChunk))
+                ApplyLiveDeltaToTarget(targetChunk);
         }
 
         void OnVoiceFinalText(string spoken)
         {
-            m_DictationPartial = "";
-            var chunk = VoiceDictation.FormatDictatedAppend(m_Buffer, spoken);
-            if (string.IsNullOrEmpty(chunk))
-            {
-                RefreshPreview();
-                return;
-            }
-            m_Buffer += chunk;
-            RefreshPreview();
-            m_TargetWindowProvider?.Invoke()?.TypeText(chunk, false);
+            var targetChunk = VoiceDictation.FormatDictatedAppend(m_Buffer, spoken);
+            if (!string.IsNullOrEmpty(targetChunk))
+                ApplyLiveDeltaToTarget(targetChunk);
+            CommitLiveDictation();
         }
 
         void UpdateDictationVisuals(bool forceReset)
         {
-            if (m_DictationButton == null)
+            if (m_VoiceMicButton == null)
                 return;
             var listeningHere = !forceReset && ReferenceEquals(VoiceDictation.ActiveOwner, this) && VoiceDictation.IsListening;
             if (listeningHere || m_WasDictating || forceReset)
             {
                 var (containerColor, haloColor, haloScale) = VoiceDictation.ComputeButtonVisuals(
                     listeningHere, VoiceDictation.VoiceLevel01, Time.unscaledTime);
-                if (m_DictationButton.Container != null)
-                    m_DictationButton.Container.color = containerColor;
-                if (m_DictationButton.IconGraphic != null)
-                    m_DictationButton.IconGraphic.color = listeningHere ? Color.white : M3Theme.OnSecondaryContainer;
-                if (m_DictationButton.Label != null)
-                    m_DictationButton.Label.color = listeningHere ? Color.white : M3Theme.OnSecondaryContainer;
-                if (m_DictationHalo != null)
+                ApplyDictationTint(m_VoiceMicButton, listeningHere, forceReset, containerColor);
+                ApplyDictationTint(m_KeysVoiceButton, listeningHere, forceReset, containerColor);
+                if (m_VoiceMicHalo != null)
                 {
-                    m_DictationHalo.color = haloColor;
-                    m_DictationHalo.rectTransform.localScale = new Vector3(haloScale, haloScale, 1f);
+                    m_VoiceMicHalo.color = haloColor;
+                    m_VoiceMicHalo.rectTransform.localScale = new Vector3(haloScale, haloScale, 1f);
                 }
-                if (!listeningHere && !forceReset)
-                    m_DictationButton.Apply();
-                if (m_WasDictating != listeningHere)
-                {
-                    m_WasDictating = listeningHere;
-                    RefreshPreview();
-                }
+                m_WasDictating = listeningHere;
             }
+        }
+
+        static void ApplyDictationTint(M3Button btn, bool listening, bool forceReset, Color containerColor)
+        {
+            if (btn == null)
+                return;
+            if (btn.Container != null)
+                btn.Container.color = containerColor;
+            if (btn.IconGraphic != null)
+                btn.IconGraphic.color = listening ? Color.white : M3Theme.OnSecondaryContainer;
+            if (btn.Label != null)
+                btn.Label.color = listening ? Color.white : M3Theme.OnSecondaryContainer;
+            if (!listening && !forceReset)
+                btn.Apply();
         }
 
         void Backspace()
         {
+            CommitLiveDictation();
             if (m_Buffer.Length > 0)
                 m_Buffer = m_Buffer.Substring(0, m_Buffer.Length - 1);
-            RefreshPreview();
             m_TargetWindowProvider?.Invoke()?.TypeText("\b", false);
-        }
-
-        void ClearAll()
-        {
-            m_Buffer = "";
-            m_DictationPartial = "";
-            RefreshPreview();
-            m_TargetWindowProvider?.Invoke()?.ClearInput();
         }
 
         void Submit()
         {
+            var wasDictating = ReferenceEquals(VoiceDictation.ActiveOwner, this) && VoiceDictation.IsListening;
+            CommitLiveDictation();
+            if (wasDictating)
+            {
+                VoiceDictation.Stop(this);
+                UpdateDictationVisuals(forceReset: true);
+            }
             m_TargetWindowProvider?.Invoke()?.TypeText("", true);
             m_Buffer = "";
-            m_DictationPartial = "";
-            RefreshPreview();
+            m_LivePartialSent = "";
             Hide();
-        }
-
-        void RefreshPreview()
-        {
-            if (m_PreviewText == null)
-                return;
-            var listeningHere = ReferenceEquals(VoiceDictation.ActiveOwner, this) && VoiceDictation.IsListening;
-            if (listeningHere)
-            {
-                var chunk = VoiceDictation.FormatDictatedAppend(m_Buffer, m_DictationPartial);
-                var combined = m_Buffer + chunk;
-                if (!string.IsNullOrEmpty(combined))
-                {
-                    m_PreviewText.text = combined + "|";
-                    m_PreviewText.color = M3Theme.OnSurface;
-                }
-                else
-                {
-                    m_PreviewText.text = string.IsNullOrEmpty(VoiceDictation.LastStatus) ? "In ascolto..." : VoiceDictation.LastStatus;
-                    m_PreviewText.color = new Color(0.45f, 0.88f, 1f, 1f);
-                }
-                return;
-            }
-            if (string.IsNullOrEmpty(m_Buffer) && !string.IsNullOrEmpty(VoiceDictation.LastStatus) && ReferenceEquals(VoiceDictation.ActiveOwner, null))
-            {
-                var status = VoiceDictation.LastStatus;
-                if (!string.IsNullOrEmpty(status))
-                {
-                    m_PreviewText.text = status;
-                    m_PreviewText.color = M3Theme.OnSurfaceVariant;
-                    return;
-                }
-            }
-            var hasText = !string.IsNullOrEmpty(m_Buffer);
-            m_PreviewText.text = hasText ? m_Buffer + "|" : k_Placeholder;
-            m_PreviewText.color = hasText ? M3Theme.OnSurface : M3Theme.OnSurfaceVariant;
         }
     }
 }

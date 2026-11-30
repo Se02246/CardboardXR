@@ -20,6 +20,7 @@ namespace CardboardXR.UI
 
         CanvasGroup m_Group;
         Vector3 m_BaseScale = Vector3.one;
+        float m_PerspectiveMultiplier = 1f;
         float m_Value;
         bool m_Hiding;
         float m_ShownAt;
@@ -55,7 +56,7 @@ namespace CardboardXR.UI
         {
             if (m_Hiding)
                 return;
-            m_BaseScale = transform.localScale;
+            m_BaseScale = transform.localScale / Mathf.Max(m_PerspectiveMultiplier, 0.01f);
             m_Value = 0f;
             m_ShownAt = Time.unscaledTime;
             m_OnHidden = null;
@@ -64,9 +65,9 @@ namespace CardboardXR.UI
 
         void OnDisable()
         {
-            // Left at full size, so the next fade in starts from the right one.
+            // Left at base * perspective size, so the next fade in recovers the exact unboosted base scale.
             if (m_Group != null)
-                transform.localScale = m_BaseScale;
+                transform.localScale = m_BaseScale * m_PerspectiveMultiplier;
             m_Hiding = false;
             m_OnHidden = null;
         }
@@ -82,7 +83,7 @@ namespace CardboardXR.UI
                 if (m_Hiding)
                 {
                     m_Hiding = false;
-                    transform.localScale = m_BaseScale;
+                    transform.localScale = m_BaseScale * m_PerspectiveMultiplier;
                     var cb = m_OnHidden;
                     m_OnHidden = null;
                     gameObject.SetActive(false);
@@ -104,7 +105,7 @@ namespace CardboardXR.UI
             }
             m_Group.alpha = EvaluateAlpha(m_Value, m_Hiding);
             m_Group.blocksRaycasts = !m_Hiding;
-            transform.localScale = m_BaseScale * EvaluateScaleFactor(m_Value, m_Hiding);
+            transform.localScale = m_BaseScale * (m_PerspectiveMultiplier * EvaluateScaleFactor(m_Value, m_Hiding));
         }
 
         // Shows an object, fading it in if it can; cancels a fade out.
@@ -176,11 +177,9 @@ namespace CardboardXR.UI
             if (target.TryGetComponent<M3Fade>(out var fade))
             {
                 fade.m_BaseScale = scale;
-                if (target.activeSelf && fade.m_Group != null)
-                {
-                    target.transform.localScale = scale * EvaluateScaleFactor(fade.m_Value, fade.m_Hiding);
-                    return;
-                }
+                var fadeFactor = fade.m_Group != null && target.activeSelf ? EvaluateScaleFactor(fade.m_Value, fade.m_Hiding) : 1f;
+                target.transform.localScale = scale * (fade.m_PerspectiveMultiplier * fadeFactor);
+                return;
             }
             target.transform.localScale = scale;
         }
@@ -188,8 +187,29 @@ namespace CardboardXR.UI
         // Keeps M3Fade's stored base scale in sync after runtime resizes (e.g. Watch crown or palm-mode Home).
         public static void SyncBaseScale(GameObject target)
         {
-            if (target != null && target.TryGetComponent<M3Fade>(out var fade))
-                fade.m_BaseScale = target.transform.localScale;
+            if (target == null || !target.TryGetComponent<M3Fade>(out var fade))
+                return;
+            var fadeFactor = fade.m_Group != null && target.activeSelf ? EvaluateScaleFactor(fade.m_Value, fade.m_Hiding) : 1f;
+            var divisor = Mathf.Max(fade.m_PerspectiveMultiplier * fadeFactor, 0.01f);
+            fade.m_BaseScale = target.transform.localScale / divisor;
+        }
+
+        public static float GetPerspectiveScale(GameObject target) =>
+            target != null && target.TryGetComponent<M3Fade>(out var fade) ? fade.m_PerspectiveMultiplier : 1f;
+
+        // Applies a distance-based perspective boost orthogonally on top of m_BaseScale so text stays sharp at range.
+        public static void SetPerspectiveScale(GameObject target, float multiplier)
+        {
+            if (target == null)
+                return;
+            var clamped = Mathf.Clamp(multiplier, 0.5f, 2.0f);
+            if (!target.TryGetComponent<M3Fade>(out var fade))
+                return;
+            if (Mathf.Approximately(fade.m_PerspectiveMultiplier, clamped))
+                return;
+            fade.m_PerspectiveMultiplier = clamped;
+            var fadeFactor = fade.m_Group != null && target.activeSelf ? EvaluateScaleFactor(fade.m_Value, fade.m_Hiding) : 1f;
+            target.transform.localScale = fade.m_BaseScale * (clamped * fadeFactor);
         }
     }
 }
